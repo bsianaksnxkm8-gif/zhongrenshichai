@@ -96,7 +96,7 @@
   <div id="loginGate">
     <div class="login-card">
       <h2>众人拾柴</h2>
-      <div class="lead">登录名即购入人名字。新用户先注册再登录；扫码支付备注请填「名字+赞助」。访问 IP 由浏览器自动获取，无需填写。</div>
+      <div class="lead">登录名即购入人名字。新用户先注册再登录；扫描赞助备注请填「名字+赞助」。访问 IP 由浏览器自动获取，无需填写。</div>
       <div id="ipHint" style="font-size:12px;color:#5c6b63;margin:-6px 0 12px;">正在自动获取访问 IP…</div>
       <div class="login-modes">
         <button type="button" class="tab active" data-login-mode="login">登录</button>
@@ -122,7 +122,7 @@
     <header>
       <div>
         <h1>众人拾柴</h1>
-        <div class="sub">共享账本 · 勾选分摊 · 扫码备注名字+赞助</div>
+        <div class="sub">共享账本 · 勾选分摊 · 扫描赞助备注名字+赞助</div>
       </div>
       <div class="user-box">
         <div class="role" id="roleLabel">参与者</div>
@@ -132,35 +132,15 @@
     </header>
 
     <div class="tabs">
-      <button class="tab active" data-tab="pay">扫码支付</button>
-      <button class="tab" data-tab="works">作品明细</button>
+      <button class="tab active" data-tab="works">作品明细</button>
       <button class="tab" data-tab="pick">勾选结算</button>
       <button class="tab" data-tab="summary">人名汇总</button>
       <button class="tab admin-only" data-tab="people">人员库</button>
       <button class="tab admin-only" data-tab="access">访问记录</button>
+      <button class="tab" data-tab="pay">扫描赞助</button>
     </div>
 
-    <section class="panel active" id="panel-pay">
-      <div class="note-box" id="payNoteBox">
-        扫码支付时，备注请填：<code id="suggestNote">你的名字赞助</code><br />
-        <span style="font-size:13px;opacity:.9;">必须带「赞助」字眼，方便管理员核对。</span>
-      </div>
-      <div class="hint">管理员在此上传微信/支付宝收款码截图；所有登录用户可见。</div>
-      <div class="toolbar admin-only">
-        <label class="field grow">
-          <span>付款码名称</span>
-          <input id="payLabel" placeholder="例如：微信收款 / 支付宝" value="微信收款码" />
-        </label>
-        <label class="field grow">
-          <span>选择截图</span>
-          <input id="payFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" />
-        </label>
-        <button class="btn primary" type="button" id="uploadPayBtn">上传付款码</button>
-      </div>
-      <div class="pay-grid" id="payGrid"></div>
-    </section>
-
-    <section class="panel" id="panel-works">
+    <section class="panel active" id="panel-works">
       <div class="hint">图集按日期倒序。人均 = 售价 ÷ 购入人数。</div>
       <div class="toolbar admin-only">
         <label class="field grow"><span>图集名称</span><input id="gName" placeholder="图集名" /></label>
@@ -251,6 +231,26 @@
           <tbody id="accessLogBody"></tbody>
         </table>
       </div>
+    </section>
+
+    <section class="panel" id="panel-pay">
+      <div class="note-box" id="payNoteBox">
+        扫描赞助时，备注请填：<code id="suggestNote">你的名字赞助</code><br />
+        <span style="font-size:13px;opacity:.9;">必须带「赞助」字眼，方便管理员核对。</span>
+      </div>
+      <div class="hint">管理员在此上传微信/支付宝收款码截图；所有登录用户可见。</div>
+      <div class="toolbar admin-only">
+        <label class="field grow">
+          <span>付款码名称</span>
+          <input id="payLabel" placeholder="例如：微信收款 / 支付宝" value="微信收款码" />
+        </label>
+        <label class="field grow">
+          <span>选择截图</span>
+          <input id="payFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" />
+        </label>
+        <button class="btn primary" type="button" id="uploadPayBtn">上传付款码</button>
+      </div>
+      <div class="pay-grid" id="payGrid"></div>
     </section>
 
     <p class="footer-note">访问记录保存登录名与对方 IP。</p>
@@ -376,7 +376,7 @@
       document.getElementById("suggestNote").textContent = (state.me || "你的名字") + "赞助";
     }
     function setTab(name) {
-      if ((name === "people" || name === "access") && !isAdmin()) name = "pay";
+      if ((name === "people" || name === "access") && !isAdmin()) name = "works";
       document.querySelectorAll(".tabs > .tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "panel-" + name));
       if (name === "access" && isAdmin()) {
@@ -487,7 +487,7 @@
         state.role = data.user.role;
         await refreshBill();
         showApp();
-        setTab("pay");
+        setTab("works");
       } catch (e) {
         showErr(e.message || String(e));
       }
@@ -863,7 +863,7 @@
       try {
         await refreshBill();
         showApp();
-        setTab("pay");
+        setTab("works");
       } catch (_) {
         showLogin();
       }
