@@ -146,7 +146,7 @@
       <button class="tab" data-tab="pick">我的结算</button>
       <button class="tab" data-tab="summary">人名汇总</button>
       <button class="tab admin-only" data-tab="ship">发货</button>
-      <button class="tab admin-only" data-tab="orders">订单</button>
+      <button class="tab" data-tab="orders">我的订单</button>
       <button class="tab admin-only" data-tab="people">人员库</button>
       <button class="tab admin-only" data-tab="access">访问记录</button>
       <button class="tab" data-tab="pay">扫描赞助</button>
@@ -221,13 +221,15 @@
     </section>
 
     <section class="panel" id="panel-ship">
-      <div class="hint">按<strong>人员</strong>列出尚有未发货作品的参与者。点「发货」= <strong>彻底结清</strong>该批份额，并生成订单进入「订单」页；已发货作品不再出现在此。</div>
+      <div class="hint">仅管理员可操作。按<strong>人员</strong>列出未发货作品；点「发货」= <strong>彻底结清</strong>并写入对方的「我的订单」。下方可撤销误发。</div>
       <div class="stats" id="shipStats"></div>
       <div class="ship-list" id="shipList"></div>
+      <h3 style="margin:22px 0 10px;font-size:15px;">最近发货（可撤销）</h3>
+      <div class="order-list" id="shipRecentList"></div>
     </section>
 
     <section class="panel" id="panel-orders">
-      <div class="hint">已发货结束的订单（按发货时间倒序）。可撤销最近误操作的发货。</div>
+      <div class="hint" id="ordersHint">这里只显示<strong>你自己</strong>已发货的订单（按时间倒序）。发货由管理员在「发货」页操作。</div>
       <div class="stats" id="orderStats"></div>
       <div class="order-list" id="orderList"></div>
     </section>
@@ -525,7 +527,7 @@
       document.getElementById("suggestNote").textContent = (state.me || "你的名字") + "赞助";
     }
     function setTab(name) {
-      const adminTabs = new Set(["people", "access", "ship", "orders"]);
+      const adminTabs = new Set(["people", "access", "ship"]);
       if (adminTabs.has(name) && !isAdmin()) name = "works";
       document.querySelectorAll(".tabs > .tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "panel-" + name));
@@ -533,7 +535,7 @@
         refreshAccessLogs().catch((e) => alert(e.message));
       }
       if (name === "ship" && isAdmin()) renderShip();
-      if (name === "orders" && isAdmin()) renderOrders();
+      if (name === "orders") renderOrders();
     }
 
     function fmtTime(ts) {
@@ -869,44 +871,71 @@
         <div class="stat"><div class="k">待发货份额合计</div><div class="v">¥${money(totalShare)}</div></div>`;
       if (!queue.length) {
         list.innerHTML = `<div class="empty">没有待发货的人。参与者加入作品后会出现在这里。</div>`;
-        return;
+      } else {
+        list.innerHTML = queue.map((r) => {
+          const payBadge = r.settled
+            ? '<span class="badge ok">赞助已结清</span>'
+            : '<span class="badge warn">赞助未结清</span>';
+          const items = r.items.map((g) =>
+            `<li>${escapeHtml(g.name)} · 份额 ¥${money(perPerson(g))}（售价 ¥${money(g.price)} / ${ (g.buyers || []).length }人）</li>`
+          ).join("");
+          return `<article class="ship-card">
+            <header>
+              <div>
+                <h3>${escapeHtml(r.name)}</h3>
+                <div class="ship-meta">${r.count} 部未发货 · 本批份额 ¥${money(r.total)} ${payBadge}</div>
+              </div>
+              <button class="btn primary" type="button" data-ship-name="${escapeAttr(r.name)}">发货</button>
+            </header>
+            <ul class="ship-items">${items}</ul>
+          </article>`;
+        }).join("");
       }
-      list.innerHTML = queue.map((r) => {
-        const payBadge = r.settled
-          ? '<span class="badge ok">赞助已结清</span>'
-          : '<span class="badge warn">赞助未结清</span>';
-        const items = r.items.map((g) =>
-          `<li>${escapeHtml(g.name)} · 份额 ¥${money(perPerson(g))}（售价 ¥${money(g.price)} / ${ (g.buyers || []).length }人）</li>`
-        ).join("");
-        return `<article class="ship-card">
-          <header>
-            <div>
-              <h3>${escapeHtml(r.name)}</h3>
-              <div class="ship-meta">${r.count} 部未发货 · 本批份额 ¥${money(r.total)} ${payBadge}</div>
-            </div>
-            <button class="btn primary" type="button" data-ship-name="${escapeAttr(r.name)}">发货</button>
-          </header>
-          <ul class="ship-items">${items}</ul>
-        </article>`;
-      }).join("");
+
+      const recentBox = document.getElementById("shipRecentList");
+      if (recentBox) {
+        const recent = (state.orders || []).slice().sort((a, b) => (b.shipped_at || 0) - (a.shipped_at || 0)).slice(0, 20);
+        if (!recent.length) {
+          recentBox.innerHTML = `<div class="empty">暂无发货记录</div>`;
+        } else {
+          recentBox.innerHTML = recent.map((o) => {
+            const when = o.shipped_at ? fmtTime(o.shipped_at) : "—";
+            return `<article class="order-card">
+              <header>
+                <div>
+                  <h3>${escapeHtml(o.name)} · ¥${money(o.total)}</h3>
+                  <div class="order-meta">${(o.items || []).length} 部 · ${when} · ${escapeHtml(o.id || "")}</div>
+                </div>
+                <button class="btn ghost" type="button" data-unship-id="${escapeAttr(o.id)}">撤销发货</button>
+              </header>
+            </article>`;
+          }).join("");
+        }
+      }
     }
 
     function renderOrders() {
       const list = document.getElementById("orderList");
       const stats = document.getElementById("orderStats");
+      const hint = document.getElementById("ordersHint");
       if (!list || !stats) return;
-      if (!isAdmin()) {
-        list.innerHTML = "";
-        stats.innerHTML = "";
-        return;
+      const admin = isAdmin();
+      if (hint) {
+        hint.innerHTML = admin
+          ? `每人登录后只看<strong>自己的</strong>已发货订单。你当前以管理员身份查看<strong>自己的</strong>订单；要给别人发货请用「发货」页。误发可在下方撤销。`
+          : `这里只显示<strong>你自己</strong>已发货的订单（按时间倒序）。发货由管理员操作，你这边只查看。`;
       }
-      const orders = (state.orders || []).slice().sort((a, b) => (b.shipped_at || 0) - (a.shipped_at || 0));
+      // 各人只看自己的订单（含管理员登录时也只看 pinn 自己）
+      const mine = (state.orders || []).filter((o) => o && o.name === state.me);
+      const orders = mine.slice().sort((a, b) => (b.shipped_at || 0) - (a.shipped_at || 0));
       const totalAmt = orders.reduce((s, o) => s + (Number(o.total) || 0), 0);
       stats.innerHTML = `
-        <div class="stat"><div class="k">订单数</div><div class="v">${orders.length}</div></div>
-        <div class="stat"><div class="k">发货份额合计</div><div class="v">¥${money(totalAmt)}</div></div>`;
+        <div class="stat"><div class="k">我的订单数</div><div class="v">${orders.length}</div></div>
+        <div class="stat"><div class="k">已发货份额</div><div class="v">¥${money(totalAmt)}</div></div>`;
       if (!orders.length) {
-        list.innerHTML = `<div class="empty">还没有发货订单。到「发货」页点发货后会出现在这里。</div>`;
+        list.innerHTML = admin
+          ? `<div class="empty">你还没有自己的发货订单。给他人发货请到「发货」页；对方登录后可在「我的订单」查看。</div>`
+          : `<div class="empty">还没有你的发货订单。管理员发货后会出现在这里。</div>`;
         return;
       }
       list.innerHTML = orders.map((o) => {
@@ -914,13 +943,16 @@
           `<li>${escapeHtml(it.name)} · 份额 ¥${money(it.share)}</li>`
         ).join("") || "<li>（无明细）</li>";
         const when = o.shipped_at ? fmtTime(o.shipped_at) : "—";
+        const undoBtn = admin
+          ? `<button class="btn ghost" type="button" data-unship-id="${escapeAttr(o.id)}" title="撤销发货，退回发货队列">撤销发货</button>`
+          : "";
         return `<article class="order-card">
           <header>
             <div>
-              <h3>${escapeHtml(o.name)} · ¥${money(o.total)}</h3>
+              <h3>已发货 · ¥${money(o.total)}</h3>
               <div class="order-meta">订单 ${escapeHtml(o.id || "")} · ${(o.items || []).length} 部 · ${when}</div>
             </div>
-            <button class="btn ghost" type="button" data-unship-id="${escapeAttr(o.id)}" title="撤销发货，退回发货队列">撤销发货</button>
+            ${undoBtn}
           </header>
           <ul class="order-items">${items}</ul>
         </article>`;
