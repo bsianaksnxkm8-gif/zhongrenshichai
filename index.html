@@ -182,7 +182,7 @@
     </section>
 
     <section class="panel" id="panel-summary">
-      <div class="hint">去重汇总。参与者只能改自己的已付；付完记得扫码备注「名字赞助」。</div>
+      <div class="hint">去重汇总。参与者只能改自己的已付。管理员可对已扫码赞助的人<strong>直接填入已付</strong>，或点「记已结清」一键按应付全额入账。</div>
       <div class="stats" id="summaryStats"></div>
       <div class="toolbar">
         <button class="btn" type="button" id="exportCsvBtn">导出 CSV</button>
@@ -192,7 +192,10 @@
       <div style="overflow-x:auto;">
         <table>
           <thead>
-            <tr><th>购入人</th><th>图集数</th><th>应付</th><th>已付</th><th>还需</th><th>状态</th></tr>
+            <tr>
+              <th>购入人</th><th>图集数</th><th>应付</th><th>已付</th><th>还需</th><th>状态</th>
+              <th class="admin-only">结账</th>
+            </tr>
           </thead>
           <tbody id="summaryBody"></tbody>
         </table>
@@ -613,26 +616,35 @@
       const rows = buildSummary();
       const body = document.getElementById("summaryBody");
       let totalDue = 0, totalPaid = 0, totalLeft = 0;
+      const admin = isAdmin();
       if (!rows.length) {
-        body.innerHTML = `<tr><td colspan="6" class="empty">暂无数据</td></tr>`;
+        body.innerHTML = `<tr><td colspan="7" class="empty">暂无数据</td></tr>`;
       } else {
         body.innerHTML = rows.map((r) => {
           const paid = Number(state.paid[r.name]) || 0;
           const left = Math.max(0, r.total - paid);
           totalDue += r.total; totalPaid += paid; totalLeft += left;
-          const status = left <= 0.009 ? '<span class="badge ok">已付清</span>'
+          const settled = left <= 0.009;
+          const status = settled ? '<span class="badge ok">已付清</span>'
             : paid > 0 ? '<span class="badge warn">部分已付</span>'
             : '<span class="badge muted">未付</span>';
-          const canEdit = isAdmin() || r.name === state.me;
+          // 管理员可对任何人填入已付（含已结账后再改）；参与者仅自己
+          const canEdit = admin || r.name === state.me;
+          const settleBtn = admin
+            ? (settled
+              ? `<button class="btn ghost" type="button" data-clear-paid="${escapeAttr(r.name)}" title="清空此人已付">撤销</button>`
+              : `<button class="btn primary" type="button" data-settle-paid="${escapeAttr(r.name)}" data-amount="${money(r.total)}" title="按应付全额记已付">记已结清</button>`)
+            : "";
           return `<tr${r.name === state.me ? ' style="background:#f3faf7;"' : ""}>
             <td>${escapeHtml(r.name)}${r.name === state.me ? ' <span class="badge ok">我</span>' : ""}</td>
             <td>${r.count}</td>
             <td class="money">¥${money(r.total)}</td>
             <td>${canEdit
-              ? `<input class="paid-input" type="number" min="0" step="0.01" value="${money(paid)}" data-paid-name="${escapeAttr(r.name)}" />`
+              ? `<input class="paid-input" type="number" min="0" step="0.01" value="${money(paid)}" data-paid-name="${escapeAttr(r.name)}" ${admin ? 'title="管理员可直接填入已赞助金额"' : ""} />`
               : `<span class="money">¥${money(paid)}</span>`}</td>
             <td class="money">¥${money(left)}</td>
             <td>${status}</td>
+            <td class="actions">${settleBtn}</td>
           </tr>`;
         }).join("");
       }
@@ -641,6 +653,7 @@
         <div class="stat"><div class="k">应付</div><div class="v">¥${money(totalDue)}</div></div>
         <div class="stat"><div class="k">已付</div><div class="v">¥${money(totalPaid)}</div></div>
         <div class="stat"><div class="k">还需</div><div class="v">¥${money(totalLeft)}</div></div>`;
+      applyRoleUI();
     }
 
     function renderPeople() {
@@ -837,6 +850,22 @@
         if (!confirm("删除图集？")) return;
         state.galleries = state.galleries.filter((g) => g.id !== t.dataset.del);
         delete state.selected[t.dataset.del];
+        try { await saveBill(); } catch (err) { alert(err.message); }
+        return;
+      }
+      if (t.dataset.settlePaid) {
+        if (!isAdmin()) return;
+        const name = t.dataset.settlePaid;
+        const amount = Number(t.dataset.amount) || 0;
+        state.paid[name] = amount;
+        try { await saveBill(); } catch (err) { alert(err.message); }
+        return;
+      }
+      if (t.dataset.clearPaid) {
+        if (!isAdmin()) return;
+        const name = t.dataset.clearPaid;
+        if (!confirm(`清空「${name}」的已付记录？`)) return;
+        state.paid[name] = 0;
         try { await saveBill(); } catch (err) { alert(err.message); }
         return;
       }
