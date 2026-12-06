@@ -554,15 +554,27 @@
       body.innerHTML = state.galleries.map((g) => {
         const buyers = g.buyers || [];
         const checked = state.selected[g.id] ? "checked" : "";
+        const inMe = buyers.includes(state.me);
+        const chips = buyers.length
+          ? buyers.map((b) => {
+              const canRm = admin || b === state.me;
+              return canRm
+                ? `<span class="chip">${escapeHtml(b)}<button type="button" title="移除" data-rm-buyer="${g.id}" data-name="${escapeAttr(b)}">×</button></span>`
+                : `<span class="chip">${escapeHtml(b)}</span>`;
+            }).join("")
+          : '<span class="badge muted">暂无</span>';
         return `<tr>
           <td><input type="checkbox" data-sel="${g.id}" ${checked} /></td>
           <td>${admin ? `<input value="${escapeAttr(g.name)}" data-edit-name="${g.id}" style="width:100%;min-width:140px;" />` : escapeHtml(g.name)}</td>
           <td>${admin ? `<input class="paid-input" type="number" min="0" step="0.01" value="${escapeAttr(g.price)}" data-edit-price="${g.id}" />` : `<span class="money">¥${money(g.price)}</span>`}</td>
           <td>
-            <div class="chip-row">${buyers.map((b) => admin
-              ? `<span class="chip">${escapeHtml(b)}<button type="button" data-rm-buyer="${g.id}" data-name="${escapeAttr(b)}">×</button></span>`
-              : `<span class="chip">${escapeHtml(b)}</span>`).join("") || '<span class="badge muted">暂无</span>'}</div>
-            ${admin ? `<div class="buyer-edit"><input placeholder="加人…" data-add-input="${g.id}" /><button class="btn" type="button" data-add-buyer="${g.id}">加</button></div>` : ""}
+            <div class="chip-row">${chips}</div>
+            <div class="buyer-edit">
+              <button class="btn ${inMe ? "danger" : "primary"}" type="button" data-toggle-me="${g.id}">
+                ${inMe ? "移除我" : "加我"}
+              </button>
+              ${admin ? `<input placeholder="加其他人…" data-add-input="${g.id}" /><button class="btn" type="button" data-add-buyer="${g.id}">加他人</button>` : ""}
+            </div>
           </td>
           <td>${buyers.length}</td>
           <td class="money">¥${money(perPerson(g))}</td>
@@ -828,6 +840,20 @@
         try { await saveBill(); } catch (err) { alert(err.message); }
         return;
       }
+      if (t.dataset.toggleMe) {
+        if (!state.me) return alert("未登录");
+        const g = state.galleries.find((x) => x.id === t.dataset.toggleMe);
+        if (!g) return;
+        const buyers = g.buyers || [];
+        if (buyers.includes(state.me)) {
+          g.buyers = buyers.filter((n) => n !== state.me);
+        } else {
+          g.buyers = uniquePush(buyers, [state.me]);
+          state.people = uniquePush(state.people, [state.me]);
+        }
+        try { await saveBill(); } catch (err) { alert(err.message); }
+        return;
+      }
       if (t.dataset.addBuyer && isAdmin()) {
         const id = t.dataset.addBuyer;
         const input = document.querySelector(`input[data-add-input="${id}"]`);
@@ -840,10 +866,12 @@
         try { await saveBill(); } catch (err) { alert(err.message); }
         return;
       }
-      if (t.dataset.rmBuyer && isAdmin()) {
+      if (t.dataset.rmBuyer) {
+        const name = t.dataset.name;
+        if (!isAdmin() && name !== state.me) return;
         const g = state.galleries.find((x) => x.id === t.dataset.rmBuyer);
         if (!g) return;
-        g.buyers = (g.buyers || []).filter((n) => n !== t.dataset.name);
+        g.buyers = (g.buyers || []).filter((n) => n !== name);
         try { await saveBill(); } catch (err) { alert(err.message); }
         return;
       }
