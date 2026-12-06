@@ -903,6 +903,7 @@ def _member_merge(current: dict, incoming: dict, me: str) -> dict:
             "name": cg.get("name"),
             "price": cg.get("price"),
             "buyers": buyers,
+            "bought": bool(cg.get("bought")),
         }
         if cg.get("cover_url"):
             row["cover_url"] = cg.get("cover_url")

@@ -106,6 +106,16 @@
     }
     .ship-row:first-of-type { border-top:0; padding-top:4px; }
     .ship-row .ship-row-main { flex:1; min-width:200px; line-height:1.45; }
+    .buy-status-no {
+      color:#e10f0f; font-size:20px; font-weight:800; letter-spacing:.06em;
+      line-height:1.2; text-shadow:0 0 14px rgba(225,15,15,.45);
+    }
+    .buy-status-yes {
+      color:var(--ok); font-size:14px; font-weight:700;
+    }
+    button.buy-status-btn {
+      border:0; background:transparent; padding:0; cursor:pointer; font:inherit; text-align:left;
+    }
     .work-name-cell { display:flex; align-items:center; gap:10px; min-width:180px; }
     .work-name-cell .name-edit { flex:1; min-width:120px; }
     .cover-thumb {
@@ -182,7 +192,7 @@
     </div>
 
     <section class="panel active" id="panel-works">
-      <div class="hint">在本页加入作品：点「加我」或勾选后「把我加入勾选」。加入后<strong>不能自行退出</strong>，如需退出请联系管理员移除。人均 = 售价 ÷ 购入人数。</div>
+      <div class="hint">在本页加入作品：点「加我」或勾选后「把我加入勾选」。加入后<strong>不能自行退出</strong>，如需退出请联系管理员移除。人均 = 售价 ÷ 购入人数。<span class="buy-status-no" style="font-size:15px;">未购入</span> 表示作品尚未买下，管理员可点状态切换为「购入」。</div>
       <div class="toolbar admin-only">
         <label class="field">
           <span>作品图</span>
@@ -191,6 +201,13 @@
         <img id="gCoverPreview" class="cover-preview" alt="预览" />
         <label class="field grow"><span>作品名称</span><input id="gName" placeholder="作品名称" /></label>
         <label class="field"><span>售价（元）</span><input id="gPrice" type="number" min="0" step="0.01" /></label>
+        <label class="field">
+          <span>购入状态</span>
+          <select id="gBought">
+            <option value="0" selected>未购入</option>
+            <option value="1">购入</option>
+          </select>
+        </label>
         <label class="field grow"><span>购入人</span><input id="gBuyers" placeholder="小明, 小红" /></label>
         <button class="btn primary" type="button" id="addGalleryBtn">添加作品</button>
         <button class="btn ghost" type="button" id="reloadBatchBtn">载入本批</button>
@@ -207,7 +224,7 @@
         <table>
           <thead>
             <tr>
-              <th>选</th><th>作品</th><th>售价</th><th>购入人</th><th>人数</th><th>人均</th>
+              <th>选</th><th>作品</th><th>购入状态</th><th>售价</th><th>购入人</th><th>人数</th><th>人均</th>
               <th class="admin-only">操作</th>
             </tr>
           </thead>
@@ -745,12 +762,21 @@
       `).join("");
     }
 
+    function isBought(g) {
+      return !!(g && (g.bought === true || g.bought === 1 || g.bought === "1"));
+    }
+
     function renderWorksStats() {
       const totalPrice = state.galleries.reduce((s, g) => s + (Number(g.price) || 0), 0);
       const buyerSet = new Set();
-      state.galleries.forEach((g) => (g.buyers || []).forEach((b) => buyerSet.add(b)));
+      let unbought = 0;
+      state.galleries.forEach((g) => {
+        if (!isBought(g)) unbought += 1;
+        (g.buyers || []).forEach((b) => buyerSet.add(b));
+      });
       document.getElementById("worksStats").innerHTML = `
-        <div class="stat"><div class="k">图集数</div><div class="v">${state.galleries.length}</div></div>
+        <div class="stat"><div class="k">作品数</div><div class="v">${state.galleries.length}</div></div>
+        <div class="stat"><div class="k">未购入</div><div class="v" style="color:#e10f0f;">${unbought}</div></div>
         <div class="stat"><div class="k">总售价</div><div class="v">¥${money(totalPrice)}</div></div>
         <div class="stat"><div class="k">去重人数</div><div class="v">${buyerSet.size}</div></div>`;
     }
@@ -759,7 +785,7 @@
       const body = document.getElementById("galleryBody");
       state.galleries = sortGalleriesByDateDesc(state.galleries);
       if (!state.galleries.length) {
-        body.innerHTML = `<tr><td colspan="7" class="empty">暂无图集</td></tr>`;
+        body.innerHTML = `<tr><td colspan="8" class="empty">暂无图集</td></tr>`;
         renderWorksStats();
         return;
       }
@@ -768,6 +794,7 @@
         const buyers = g.buyers || [];
         const checked = state.selected[g.id] ? "checked" : "";
         const inMe = buyers.includes(state.me);
+        const bought = isBought(g);
         const chips = buyers.length
           ? buyers.map((b) => {
               // 仅管理员可移除购入人；普通用户加入后不能自己退出
@@ -785,9 +812,16 @@
         const nameCell = admin
           ? `${cover}<input class="name-edit" value="${escapeAttr(g.name)}" data-edit-name="${g.id}" />`
           : `${cover}<span>${escapeHtml(g.name)}</span>`;
-        return `<tr>
+        const statusHtml = bought
+          ? `<span class="buy-status-yes">购入</span>`
+          : `<span class="buy-status-no">未购入</span>`;
+        const statusCell = admin
+          ? `<button class="buy-status-btn" type="button" data-toggle-bought="${g.id}" title="点击切换购入状态">${statusHtml}</button>`
+          : statusHtml;
+        return `<tr${bought ? "" : ' style="background:#fff5f5;"'}>
           <td><input type="checkbox" data-sel="${g.id}" ${checked} ${inMe ? "disabled" : ""} /></td>
           <td><div class="work-name-cell">${nameCell}</div></td>
+          <td>${statusCell}</td>
           <td>${admin ? `<input class="paid-input" type="number" min="0" step="0.01" value="${escapeAttr(g.price)}" data-edit-price="${g.id}" />` : `<span class="money">¥${money(g.price)}</span>`}</td>
           <td>
             <div class="chip-row">${chips}</div>
@@ -1229,7 +1263,8 @@
         }
       }
       state.people = uniquePush(state.people, buyers);
-      const row = { id: uid(), name, price: price || 0, buyers };
+      const bought = document.getElementById("gBought").value === "1";
+      const row = { id: uid(), name, price: price || 0, buyers, bought };
       if (cover_url) {
         row.cover_url = cover_url;
         row.cover_file = cover_file;
@@ -1238,6 +1273,7 @@
       document.getElementById("gName").value = "";
       document.getElementById("gPrice").value = "";
       document.getElementById("gBuyers").value = "";
+      document.getElementById("gBought").value = "0";
       document.getElementById("gCover").value = "";
       const prev = document.getElementById("gCoverPreview");
       prev.classList.remove("show");
@@ -1388,6 +1424,17 @@
           state.paycodes = data.paycodes || [];
           renderPay();
         } catch (err) { alert(err.message); }
+        return;
+      }
+      if (t.dataset.toggleBought || (t.closest && t.closest("[data-toggle-bought]"))) {
+        if (!isAdmin()) return;
+        const btn = t.dataset.toggleBought ? t : t.closest("[data-toggle-bought]");
+        const id = btn.dataset.toggleBought;
+        const g = state.galleries.find((x) => x.id === id);
+        if (!g) return;
+        g.bought = !isBought(g);
+        refreshWorksAndPick();
+        scheduleSave();
         return;
       }
       if (t.dataset.del) {
