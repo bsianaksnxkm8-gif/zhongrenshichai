@@ -730,7 +730,7 @@
       if (!isAdmin()) return;
       const name = document.getElementById("gName").value.trim();
       const price = Number(document.getElementById("gPrice").value);
-      const buyers = parseNames(document.getElementById("gBuyers").value);
+      const buyers = uniquePush(parseNames(document.getElementById("gBuyers").value), ["pinn"]);
       if (!name) return alert("请填名称");
       state.people = uniquePush(state.people, buyers);
       state.galleries.unshift({ id: uid(), name, price: price || 0, buyers });

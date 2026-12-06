@@ -171,7 +171,7 @@ def init_db() -> None:
                         "id": _uid(),
                         "name": g["name"],
                         "price": g["price"],
-                        "buyers": [],
+                        "buyers": [ADMIN_USER],
                     }
                     for g in DEFAULT_GALLERIES
                 ]
@@ -187,6 +187,32 @@ def init_db() -> None:
             conn.commit()
         finally:
             conn.close()
+    ensure_admin_in_all_galleries()
+
+
+def ensure_admin_in_all_galleries() -> None:
+    """默认把管理员 pinn 加入每部图集购入人。"""
+    bill = get_bill()
+    changed = False
+    people = list(bill.get("people") or [])
+    if ADMIN_USER not in people:
+        people.append(ADMIN_USER)
+        bill["people"] = people
+        changed = True
+    galleries = []
+    for g in bill.get("galleries") or []:
+        if not isinstance(g, dict):
+            continue
+        buyers = list(g.get("buyers") or [])
+        if ADMIN_USER not in buyers:
+            buyers.insert(0, ADMIN_USER)
+            changed = True
+        g = dict(g)
+        g["buyers"] = buyers
+        galleries.append(g)
+    if changed:
+        bill["galleries"] = galleries
+        save_bill(bill)
 
 
 def get_bill() -> dict:
@@ -613,8 +639,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(403, {"ok": False, "error": "需要管理员"})
                 return
             bill = get_bill()
+            people = list(bill.get("people") or [])
+            if ADMIN_USER not in people:
+                people.append(ADMIN_USER)
+            bill["people"] = people
             bill["galleries"] = [
-                {"id": _uid(), "name": g["name"], "price": g["price"], "buyers": []}
+                {
+                    "id": _uid(),
+                    "name": g["name"],
+                    "price": g["price"],
+                    "buyers": [ADMIN_USER],
+                }
                 for g in DEFAULT_GALLERIES
             ]
             bill["paid"] = {}
