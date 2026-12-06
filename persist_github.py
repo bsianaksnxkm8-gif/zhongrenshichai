@@ -96,10 +96,10 @@ def _ensure_branch() -> None:
     raise RuntimeError(f"无法创建分支 {GITHUB_BRANCH}")
 
 
-def build_snapshot(db_path: Path, pay_dir: Path) -> bytes:
+def build_snapshot(db_path: Path, pay_dir: Path, cover_dir: Path | None = None) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        meta = {"saved_at": time.time(), "version": 1}
+        meta = {"saved_at": time.time(), "version": 2}
         zf.writestr("meta.json", json.dumps(meta, ensure_ascii=False))
         if db_path.is_file():
             zf.write(db_path, "bill.db")
@@ -107,12 +107,18 @@ def build_snapshot(db_path: Path, pay_dir: Path) -> bytes:
             for fp in sorted(pay_dir.iterdir()):
                 if fp.is_file():
                     zf.write(fp, f"paycodes/{fp.name}")
+        if cover_dir is not None and cover_dir.is_dir():
+            for fp in sorted(cover_dir.iterdir()):
+                if fp.is_file():
+                    zf.write(fp, f"covers/{fp.name}")
     return buf.getvalue()
 
 
-def extract_snapshot(blob: bytes, db_path: Path, pay_dir: Path) -> None:
+def extract_snapshot(blob: bytes, db_path: Path, pay_dir: Path, cover_dir: Path | None = None) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     pay_dir.mkdir(parents=True, exist_ok=True)
+    if cover_dir is not None:
+        cover_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
         names = set(zf.namelist())
         if "bill.db" in names:
@@ -124,21 +130,32 @@ def extract_snapshot(blob: bytes, db_path: Path, pay_dir: Path) -> None:
                     old.unlink()
                 except OSError:
                     pass
+        if cover_dir is not None:
+            for old in list(cover_dir.glob("*")):
+                if old.is_file():
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
         for name in names:
-            if not name.startswith("paycodes/") or name.endswith("/"):
+            if name.endswith("/"):
                 continue
-            target = pay_dir / Path(name).name
-            target.write_bytes(zf.read(name))
+            if name.startswith("paycodes/"):
+                target = pay_dir / Path(name).name
+                target.write_bytes(zf.read(name))
+            elif cover_dir is not None and name.startswith("covers/"):
+                target = cover_dir / Path(name).name
+                target.write_bytes(zf.read(name))
 
 
-def push_snapshot(db_path: Path, pay_dir: Path) -> None:
+def push_snapshot(db_path: Path, pay_dir: Path, cover_dir: Path | None = None) -> None:
     global _last_error, _last_ok_at, _last_action
     if not enabled():
         return
     with _lock:
         try:
             _ensure_branch()
-            blob = build_snapshot(db_path, pay_dir)
+            blob = build_snapshot(db_path, pay_dir, cover_dir)
             b64 = base64.b64encode(blob).decode("ascii")
             # 取现有 sha（更新文件需要）
             code, info = _api(
@@ -172,7 +189,7 @@ def push_snapshot(db_path: Path, pay_dir: Path) -> None:
             print(f"[persist] 备份失败: {e}")
 
 
-def restore_snapshot(db_path: Path, pay_dir: Path) -> bool:
+def restore_snapshot(db_path: Path, pay_dir: Path, cover_dir: Path | None = None) -> bool:
     """启动时从 GitHub 拉快照。成功返回 True。"""
     global _last_error, _last_ok_at, _last_action
     if not enabled():
@@ -210,7 +227,7 @@ def restore_snapshot(db_path: Path, pay_dir: Path) -> bool:
                 )
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     raw = resp.read()
-            extract_snapshot(raw, db_path, pay_dir)
+            extract_snapshot(raw, db_path, pay_dir, cover_dir)
             _last_error = ""
             _last_ok_at = time.time()
             _last_action = "restore"
@@ -223,14 +240,19 @@ def restore_snapshot(db_path: Path, pay_dir: Path) -> bool:
             return False
 
 
-def schedule_push(db_path: Path, pay_dir: Path, delay: float = 2.0) -> None:
+def schedule_push(
+    db_path: Path,
+    pay_dir: Path,
+    cover_dir: Path | None = None,
+    delay: float = 2.0,
+) -> None:
     """防抖：频繁保存时合并成一次上传。"""
     global _timer
     if not enabled():
         return
 
     def _run():
-        push_snapshot(db_path, pay_dir)
+        push_snapshot(db_path, pay_dir, cover_dir)
 
     with _lock:
         if _timer is not None:

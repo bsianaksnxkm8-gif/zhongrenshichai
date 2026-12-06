@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent
 # Render 持久盘可挂到 /var/data；也可用 GitHub 快照恢复（见 persist_github）
 DATA_DIR = Path(os.environ.get("DATA_DIR") or (ROOT / "data"))
 PAY_DIR = DATA_DIR / "paycodes"
+COVER_DIR = DATA_DIR / "covers"
 DB_PATH = DATA_DIR / "bill.db"
 STATIC_FILE = ROOT / "index.html"
 HOST = os.environ.get("SPLIT_BILL_HOST", "0.0.0.0")
@@ -36,6 +37,8 @@ except ImportError:  # pragma: no cover
 PAY_NOTE_HINT = "支付备注请填：你的名字+赞助（例：小明赞助）"
 MAX_PAY_BYTES = 8 * 1024 * 1024
 ALLOWED_PAY_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+MAX_COVER_BYTES = 8 * 1024 * 1024
+ALLOWED_COVER_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 ADMIN_USER = "pinn"
 ADMIN_PASS = "8888888"
@@ -115,12 +118,30 @@ def save_paycodes(items: list) -> None:
 
 def _persist_later() -> None:
     if persist_github is not None:
-        persist_github.schedule_push(DB_PATH, PAY_DIR)
+        persist_github.schedule_push(DB_PATH, PAY_DIR, COVER_DIR)
+
+
+def _decode_image_payload(data: dict, max_bytes: int) -> tuple[bytes, str] | tuple[None, str]:
+    filename = str(data.get("filename") or "img.png")
+    b64 = str(data.get("data") or "")
+    if "," in b64 and b64.lower().startswith("data:"):
+        b64 = b64.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(b64, validate=False)
+    except Exception:
+        return None, "图片数据无效"
+    if not raw or len(raw) > max_bytes:
+        return None, f"图片为空或超过 {max_bytes // (1024 * 1024)}MB"
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_COVER_EXT:
+        ext = ".png"
+    return raw, ext
 
 
 def init_db() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     PAY_DIR.mkdir(parents=True, exist_ok=True)
+    COVER_DIR.mkdir(parents=True, exist_ok=True)
     with _lock:
         conn = _connect()
         try:
@@ -528,6 +549,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/uploads/pay/"):
             self._serve_pay_file(path)
             return
+        if path.startswith("/uploads/cover/"):
+            self._serve_cover_file(path)
+            return
         if path == "/api/health":
             payload = {
                 "ok": True,
@@ -706,21 +730,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(403, {"ok": False, "error": "需要管理员"})
                 return
             label = str(data.get("label") or "收款码").strip() or "收款码"
-            filename = str(data.get("filename") or "pay.png")
-            b64 = str(data.get("data") or "")
-            if "," in b64 and b64.lower().startswith("data:"):
-                b64 = b64.split(",", 1)[1]
-            try:
-                raw = base64.b64decode(b64, validate=False)
-            except Exception:
-                self._json(400, {"ok": False, "error": "图片数据无效"})
+            raw, ext_or_err = _decode_image_payload(data, MAX_PAY_BYTES)
+            if raw is None:
+                self._json(400, {"ok": False, "error": ext_or_err})
                 return
-            if not raw or len(raw) > MAX_PAY_BYTES:
-                self._json(400, {"ok": False, "error": "图片为空或超过 8MB"})
-                return
-            ext = Path(filename).suffix.lower()
-            if ext not in ALLOWED_PAY_EXT:
-                ext = ".png"
+            ext = ext_or_err if ext_or_err in ALLOWED_PAY_EXT else ".png"
             pid = "pay_" + uuid.uuid4().hex[:10]
             stored = f"{pid}{ext}"
             PAY_DIR.mkdir(parents=True, exist_ok=True)
@@ -768,6 +782,50 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "paycodes": keep})
             return
 
+        if path == "/api/covers/upload":
+            user = self._auth()
+            if not user or user["role"] != "admin":
+                self._json(403, {"ok": False, "error": "需要管理员"})
+                return
+            raw, ext_or_err = _decode_image_payload(data, MAX_COVER_BYTES)
+            if raw is None:
+                self._json(400, {"ok": False, "error": ext_or_err})
+                return
+            ext = ext_or_err if ext_or_err in ALLOWED_COVER_EXT else ".png"
+            cid = "cov_" + uuid.uuid4().hex[:10]
+            stored = f"{cid}{ext}"
+            COVER_DIR.mkdir(parents=True, exist_ok=True)
+            (COVER_DIR / stored).write_bytes(raw)
+            _persist_later()
+            self._json(200, {
+                "ok": True,
+                "cover": {
+                    "id": cid,
+                    "file": stored,
+                    "url": f"/uploads/cover/{stored}",
+                },
+            })
+            return
+
+        if path == "/api/covers/delete":
+            user = self._auth()
+            if not user or user["role"] != "admin":
+                self._json(403, {"ok": False, "error": "需要管理员"})
+                return
+            fname = str(data.get("file") or "").strip()
+            if not re.fullmatch(r"cov_[a-f0-9]+\.(png|jpg|jpeg|webp|gif)", fname, re.I):
+                self._json(400, {"ok": False, "error": "文件名无效"})
+                return
+            fp = COVER_DIR / fname
+            if fp.is_file():
+                try:
+                    fp.unlink()
+                except OSError:
+                    pass
+            _persist_later()
+            self._json(200, {"ok": True})
+            return
+
         self._json(404, {"ok": False, "error": "not found"})
 
     def _serve_index(self) -> None:
@@ -779,12 +837,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _serve_pay_file(self, path: str) -> None:
+    def _serve_image_file(self, path: str, directory: Path, pattern: str) -> None:
         name = unquote(path.rsplit("/", 1)[-1])
-        if not re.fullmatch(r"pay_[a-f0-9]+\.(png|jpg|jpeg|webp|gif)", name, re.I):
+        if not re.fullmatch(pattern, name, re.I):
             self._json(404, {"ok": False, "error": "invalid file"})
             return
-        fp = PAY_DIR / name
+        fp = directory / name
         if not fp.is_file():
             self._json(404, {"ok": False, "error": "file not found"})
             return
@@ -804,6 +862,16 @@ class Handler(BaseHTTPRequestHandler):
         self._cors()
         self.end_headers()
         self.wfile.write(raw)
+
+    def _serve_pay_file(self, path: str) -> None:
+        self._serve_image_file(
+            path, PAY_DIR, r"pay_[a-f0-9]+\.(png|jpg|jpeg|webp|gif)"
+        )
+
+    def _serve_cover_file(self, path: str) -> None:
+        self._serve_image_file(
+            path, COVER_DIR, r"cov_[a-f0-9]+\.(png|jpg|jpeg|webp|gif)"
+        )
 
 
 def _member_merge(current: dict, incoming: dict, me: str) -> dict:
@@ -830,24 +898,28 @@ def _member_merge(current: dict, incoming: dict, me: str) -> dict:
             # 只允许追加自己，不允许自行移除；paid 不可由参与者改写
             if me in ibuyers and me not in buyers:
                 buyers.append(me)
-        out["galleries"].append(
-            {
-                "id": cg.get("id"),
-                "name": cg.get("name"),
-                "price": cg.get("price"),
-                "buyers": buyers,
-            }
-        )
+        row = {
+            "id": cg.get("id"),
+            "name": cg.get("name"),
+            "price": cg.get("price"),
+            "buyers": buyers,
+        }
+        if cg.get("cover_url"):
+            row["cover_url"] = cg.get("cover_url")
+        if cg.get("cover_file"):
+            row["cover_file"] = cg.get("cover_file")
+        out["galleries"].append(row)
     return out
 
 
 def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     PAY_DIR.mkdir(parents=True, exist_ok=True)
+    COVER_DIR.mkdir(parents=True, exist_ok=True)
     # 先从 GitHub 拉快照，再 init（避免空库盖掉云端数据）
     if persist_github is not None and persist_github.enabled():
         print("[persist] GitHub 持久化已启用，正在尝试恢复…")
-        persist_github.restore_snapshot(DB_PATH, PAY_DIR)
+        persist_github.restore_snapshot(DB_PATH, PAY_DIR, COVER_DIR)
     else:
         print("[persist] 未配置 GITHUB_TOKEN，Redeploy 后本地库可能丢失")
     init_db()
