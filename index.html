@@ -255,7 +255,7 @@
 
     <section class="panel" id="panel-summary">
       <div class="hint">
-        管理员<strong>手动验收</strong>赞助（与发货无关）。例：某人当时应付 ¥10 已验收 → 后人加入后应付变 ¥7 → 可抵扣 ¥3；再加入新作品 +¥4 → 应付 ¥11，已验收 ¥10，只需再付 ¥1。点「记已结清」把已验收更新为当前应付全额。
+        <strong>未购入不计垫付</strong>：只有状态为「购入」的作品才计入垫付总额与他人应付。验收与抵扣只针对已购入分摊。例：已验收 ¥10 → 人均摊薄后应付 ¥7（可抵扣 ¥3）→ 再加入已购入新作 +¥4 → 只需再付 ¥1。
       </div>
       <div class="stats" id="summaryStats"></div>
       <div class="toolbar">
@@ -412,6 +412,13 @@
       const n = (g.buyers || []).length;
       return n ? (Number(g.price) || 0) / n : 0;
     }
+    function isBought(g) {
+      return !!(g && (g.bought === true || g.bought === 1 || g.bought === "1"));
+    }
+    /** 已购入才有垫付/分摊；未购入不计入应付与垫付 */
+    function billableShare(g) {
+      return isBought(g) ? perPerson(g) : 0;
+    }
     function billPayload() {
       return {
         people: state.people,
@@ -444,15 +451,13 @@
       return Array.from(names)
         .map((name) => {
           const items = unshippedWorksFor(name);
-          const total = items.reduce((s, g) => s + perPerson(g), 0);
-          const paidRaw = Number(state.paid[name]) || 0;
-          const allJoined = state.galleries.filter((g) => (g.buyers || []).includes(name));
-          const dueAll = allJoined.reduce((s, g) => s + perPerson(g), 0);
+          const total = items.reduce((s, g) => s + billableShare(g), 0);
+          const sn = personSettleNumbers(name);
           return {
             name,
             items,
             total,
-            settled: isSettled(dueAll, paidRaw),
+            settled: sn.settled,
             count: items.length,
           };
         })
@@ -544,19 +549,20 @@
 
     function personSettleNumbers(name) {
       const joined = state.galleries.filter((g) => (g.buyers || []).includes(name));
-      const shareTotal = joined.reduce((s, g) => s + perPerson(g), 0);
+      const billable = joined.filter(isBought);
+      const shareTotal = billable.reduce((s, g) => s + perPerson(g), 0);
       if (isAdminName(name)) {
         return {
-          joined, count: joined.length, shareTotal,
-          paid: shareTotal, dueNow: 0, credit: 0, settled: !!joined.length,
+          joined, billable, count: billable.length, shareTotal,
+          paid: shareTotal, dueNow: 0, credit: 0, settled: !!billable.length,
         };
       }
       const paid = Number(state.paid[name]) || 0;
       const dueNow = Math.max(0, shareTotal - paid);
       const credit = Math.max(0, paid - shareTotal);
       return {
-        joined, count: joined.length, shareTotal, paid,
-        dueNow, credit, settled: isSettled(shareTotal, paid) && !!joined.length,
+        joined, billable, count: billable.length, shareTotal, paid,
+        dueNow, credit, settled: isSettled(shareTotal, paid) && !!billable.length,
       };
     }
     function mySettleNumbers() {
@@ -759,7 +765,8 @@
 
     function buildSummary() {
       const map = new Map();
-      state.galleries.forEach((g) => {
+      // 仅已购入作品计入垫付分摊；未购入不产生应收
+      state.galleries.filter(isBought).forEach((g) => {
         const share = perPerson(g);
         (g.buyers || []).forEach((name) => {
           if (!map.has(name)) map.set(name, { name, count: 0, total: 0, works: [] });
@@ -787,12 +794,9 @@
       `).join("");
     }
 
-    function isBought(g) {
-      return !!(g && (g.bought === true || g.bought === 1 || g.bought === "1"));
-    }
-
     function renderWorksStats() {
-      const totalPrice = state.galleries.reduce((s, g) => s + (Number(g.price) || 0), 0);
+      const prepaid = state.galleries.filter(isBought).reduce((s, g) => s + (Number(g.price) || 0), 0);
+      const listed = state.galleries.reduce((s, g) => s + (Number(g.price) || 0), 0);
       const buyerSet = new Set();
       let unbought = 0;
       state.galleries.forEach((g) => {
@@ -802,7 +806,8 @@
       document.getElementById("worksStats").innerHTML = `
         <div class="stat"><div class="k">作品数</div><div class="v">${state.galleries.length}</div></div>
         <div class="stat"><div class="k">未购入</div><div class="v" style="color:#e10f0f;">${unbought}</div></div>
-        <div class="stat"><div class="k">总售价</div><div class="v">¥${money(totalPrice)}</div></div>
+        <div class="stat"><div class="k">已购入垫付</div><div class="v">¥${money(prepaid)}</div></div>
+        <div class="stat"><div class="k">全部标价</div><div class="v">¥${money(listed)}</div></div>
         <div class="stat"><div class="k">去重人数</div><div class="v">${buyerSet.size}</div></div>`;
     }
 
@@ -931,7 +936,7 @@
       const rows = buildSummary();
       const body = document.getElementById("summaryBody");
       const admin = isAdmin();
-      const prepaidTotal = state.galleries.reduce((s, g) => s + (Number(g.price) || 0), 0);
+      const prepaidTotal = state.galleries.filter(isBought).reduce((s, g) => s + (Number(g.price) || 0), 0);
       let recvDue = 0, recovered = 0, pending = 0, creditSum = 0;
       if (!rows.length) {
         body.innerHTML = `<tr><td colspan="7" class="empty">暂无数据</td></tr>`;
