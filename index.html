@@ -882,18 +882,26 @@
           const payBadge = r.settled
             ? '<span class="badge ok">赞助已结清</span>'
             : '<span class="badge warn">赞助未结清</span>';
-          const items = r.items.map((g) =>
-            `<li>${escapeHtml(g.name)} · 份额 ¥${money(perPerson(g))}（售价 ¥${money(g.price)} / ${ (g.buyers || []).length }人）</li>`
-          ).join("");
+          const rows = r.items.map((g) => {
+            const share = perPerson(g);
+            return `<div class="ship-row">
+              <div class="ship-row-main">
+                <strong>${escapeHtml(g.name)}</strong><br />
+                份额 ¥${money(share)}（售价 ¥${money(g.price)} / ${(g.buyers || []).length}人）
+              </div>
+              <button class="btn primary" type="button"
+                data-ship-name="${escapeAttr(r.name)}"
+                data-ship-gid="${escapeAttr(g.id)}">发货</button>
+            </div>`;
+          }).join("");
           return `<article class="ship-card">
             <header>
               <div>
                 <h3>${escapeHtml(r.name)}</h3>
-                <div class="ship-meta">${r.count} 部未发货 · 本批份额 ¥${money(r.total)} ${payBadge}</div>
+                <div class="ship-meta">${r.count} 部未发货 · 合计 ¥${money(r.total)} ${payBadge}</div>
               </div>
-              <button class="btn primary" type="button" data-ship-name="${escapeAttr(r.name)}">发货</button>
             </header>
-            <ul class="ship-items">${items}</ul>
+            <div>${rows}</div>
           </article>`;
         }).join("");
       }
@@ -965,44 +973,41 @@
       }).join("");
     }
 
-    function shipPerson(name) {
+    function shipOneWork(name, galleryId) {
       if (!isAdmin() || isAdminName(name)) return;
-      const items = unshippedWorksFor(name);
-      if (!items.length) return alert("没有可发货的作品");
-      const total = items.reduce((s, g) => s + perPerson(g), 0);
-      const names = items.map((g) => g.name).slice(0, 8).join("\n· ");
-      const more = items.length > 8 ? `\n…共 ${items.length} 部` : "";
+      const g = unshippedWorksFor(name).find((x) => String(x.id) === String(galleryId));
+      if (!g) return alert("该作品已发货或不存在");
+      const share = perPerson(g);
       if (!confirm(
-        `确认向「${name}」发货？\n\n· ${names}${more}\n\n本批份额 ¥${money(total)}\n发货后将彻底结清其当前全部应付，并写入订单页。`
+        `确认向「${name}」发货这一部？\n\n${g.name}\n份额 ¥${money(share)}\n\n仅发这一部，其余仍留在待发货。`
       )) return;
 
       const order = {
         id: orderUid(),
         name,
-        total: Number(money(total)),
+        total: Number(money(share)),
         shipped_at: Math.floor(Date.now() / 1000),
-        items: items.map((g) => ({
+        items: [{
           id: g.id,
           name: g.name,
           price: Number(g.price) || 0,
-          share: Number(money(perPerson(g))),
+          share: Number(money(share)),
           buyers: (g.buyers || []).slice(),
-        })),
+        }],
       };
       state.orders = [order].concat(state.orders || []);
       const prev = shippedIdsFor(name);
-      items.forEach((g) => prev.add(String(g.id)));
+      prev.add(String(g.id));
       state.shipped[name] = Array.from(prev);
 
-      // 彻底结清：按其当前全部加入作品的份额记已结清
-      const allJoined = state.galleries.filter((g) => (g.buyers || []).includes(name));
-      const dueAll = allJoined.reduce((s, g) => s + perPerson(g), 0);
-      state.paid[name] = Number(money(dueAll));
+      // 结清已发货部分：paid 至少覆盖此人全部已发货作品份额
+      const shippedShare = state.galleries
+        .filter((x) => (x.buyers || []).includes(name) && prev.has(String(x.id)))
+        .reduce((s, x) => s + perPerson(x), 0);
+      state.paid[name] = Number(money(Math.max(Number(state.paid[name]) || 0, shippedShare)));
 
       refreshWorksAndPick();
       scheduleSave();
-      alert(`已向「${name}」发货并彻底结清。对方登录后可在「我的订单」查看。`);
-      setTab("ship");
     }
 
     function unshipOrder(orderId) {
@@ -1235,9 +1240,9 @@
         scheduleSave();
         return;
       }
-      if (t.dataset.shipName) {
+      if (t.dataset.shipName && t.dataset.shipGid) {
         if (!isAdmin()) return;
-        shipPerson(t.dataset.shipName);
+        shipOneWork(t.dataset.shipName, t.dataset.shipGid);
         return;
       }
       if (t.dataset.unshipId) {
