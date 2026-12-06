@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: zhongrenshichai
+    runtime: python
+    plan: free
+    buildCommand: "python -c \"print('stdlib only')\""
+    startCommand: "python server.py"
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.0"

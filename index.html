@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>众人拾柴</title>
+  <style>
+    :root {
+      --bg: #f3efe6; --paper: #fffdf8; --ink: #1c2420; --muted: #5c6b63;
+      --line: #d7d0c2; --accent: #0f6b57; --accent-soft: #d7efe7;
+      --warn: #9a4a16; --warn-soft: #f6e4d4; --ok: #1f6b3a; --ok-soft: #dff0e4;
+      --danger: #8f2f2f; --shadow: 0 10px 30px rgba(28,36,32,.08); --radius: 14px;
+      --font: "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: var(--font); color: var(--ink);
+      background: radial-gradient(circle at top left,#fff8ea 0,transparent 40%),
+                  linear-gradient(180deg,#efe8da,var(--bg));
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 18px 60px; }
+    header { display:flex; flex-wrap:wrap; gap:16px; justify-content:space-between; align-items:flex-end; margin-bottom:22px; }
+    h1 { margin:0 0 6px; font-size:28px; }
+    .sub { color:var(--muted); font-size:14px; line-height:1.5; max-width:54ch; }
+    .user-box { background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:12px 14px; min-width:220px; }
+    .user-box .role { font-size:12px; color:var(--muted); }
+    .user-box .name { font-size:18px; font-weight:600; margin:4px 0 8px; }
+    .tabs { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+    .tab, button, .btn {
+      appearance:none; border:1px solid var(--line); background:var(--paper); color:var(--ink);
+      border-radius:999px; padding:8px 14px; font:inherit; cursor:pointer;
+    }
+    .tab.active, .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+    .btn.ghost { background:transparent; }
+    .btn.danger { background:#fff; border-color:#e7bdbd; color:var(--danger); }
+    .panel { display:none; background:var(--paper); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow); padding:18px; }
+    .panel.active { display:block; }
+    .toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin-bottom:16px; }
+    .field { display:flex; flex-direction:column; gap:6px; min-width:140px; }
+    .field.grow { flex:1; min-width:180px; }
+    .field span { font-size:12px; color:var(--muted); }
+    input, select { font:inherit; border:1px solid var(--line); border-radius:10px; padding:9px 11px; background:#fff; }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th, td { border-bottom:1px solid var(--line); padding:10px 8px; text-align:left; vertical-align:top; }
+    th { font-size:12px; color:var(--muted); }
+    .money { font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .chip-row { display:flex; flex-wrap:wrap; gap:6px; }
+    .chip { display:inline-flex; align-items:center; gap:6px; background:var(--accent-soft); color:var(--accent); border-radius:999px; padding:3px 8px 3px 10px; font-size:12px; }
+    .chip button { border:0; background:transparent; color:inherit; cursor:pointer; padding:0; font-size:14px; }
+    .hint { background:#f7f2e8; border:1px dashed var(--line); border-radius:12px; padding:12px 14px; color:var(--muted); font-size:13px; line-height:1.55; margin-bottom:16px; }
+    .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-bottom:16px; }
+    .stat { background:#faf7f0; border:1px solid var(--line); border-radius:12px; padding:12px; }
+    .stat .k { font-size:12px; color:var(--muted); }
+    .stat .v { font-size:22px; margin-top:4px; font-variant-numeric:tabular-nums; }
+    .badge { display:inline-block; border-radius:999px; padding:2px 8px; font-size:12px; }
+    .badge.ok { background:var(--ok-soft); color:var(--ok); }
+    .badge.warn { background:var(--warn-soft); color:var(--warn); }
+    .badge.muted { background:#eeeae1; color:var(--muted); }
+    .buyer-edit { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
+    .buyer-edit input { flex:1; min-width:120px; }
+    .empty { text-align:center; color:var(--muted); padding:28px 10px; }
+    .paid-input { width:96px; }
+    .calc-box { border:1px solid var(--line); border-radius:12px; padding:12px; background:#faf7f0; margin-bottom:16px; }
+    .footer-note { margin-top:18px; font-size:12px; color:var(--muted); line-height:1.5; }
+    .admin-only.hidden, .app-shell.hidden, .hidden { display:none !important; }
+    .pay-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; }
+    .pay-card { border:1px solid var(--line); border-radius:14px; padding:12px; background:#faf7f0; text-align:center; }
+    .pay-card img { max-width:100%; max-height:280px; border-radius:10px; background:#fff; }
+    .pay-card .lab { margin:8px 0 4px; font-weight:600; }
+    .note-box {
+      border:2px solid var(--accent); background:var(--accent-soft); color:var(--accent);
+      border-radius:12px; padding:14px; margin-bottom:16px; font-size:15px; line-height:1.6;
+    }
+    .note-box code { background:#fff; padding:2px 8px; border-radius:8px; font-size:16px; font-weight:700; }
+    #loginGate {
+      position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center; padding:20px;
+      background: radial-gradient(circle at 20% 20%,#fff8ea 0,transparent 45%),
+                  linear-gradient(160deg,#1c2420,#0f6b57 55%,#1c2420);
+    }
+    #loginGate.hidden { display:none; }
+    .login-card { width:min(440px,100%); background:var(--paper); border-radius:18px; box-shadow:var(--shadow); padding:26px 22px 22px; }
+    .login-card h2 { margin:0 0 6px; font-size:22px; }
+    .login-card .lead { color:var(--muted); font-size:13px; line-height:1.5; margin-bottom:16px; }
+    .login-modes { display:flex; gap:8px; margin-bottom:14px; }
+    .login-modes .tab { flex:1; text-align:center; }
+    .login-fields { display:flex; flex-direction:column; gap:12px; }
+    .login-error { display:none; margin-top:10px; color:var(--danger); font-size:13px; }
+    .login-error.show { display:block; }
+    .login-submit { width:100%; margin-top:14px; padding:11px 14px; }
+    .login-ok { display:none; margin-top:10px; color:var(--ok); font-size:13px; }
+    .login-ok.show { display:block; }
+  </style>
+</head>
+<body>
+  <div id="loginGate">
+    <div class="login-card">
+      <h2>众人拾柴</h2>
+      <div class="lead">登录名即购入人名字。新用户先注册再登录；扫码支付备注请填「名字+赞助」。访问 IP 由浏览器自动获取，无需填写。</div>
+      <div id="ipHint" style="font-size:12px;color:#5c6b63;margin:-6px 0 12px;">正在自动获取访问 IP…</div>
+      <div class="login-modes">
+        <button type="button" class="tab active" data-login-mode="login">登录</button>
+        <button type="button" class="tab" data-login-mode="register">注册</button>
+      </div>
+      <div class="login-fields">
+        <label class="field">
+          <span id="nameLabel">名字 / 账号</span>
+          <input id="authName" autocomplete="username" placeholder="请输入名字" />
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="authPass" type="password" autocomplete="current-password" placeholder="至少 4 位" />
+        </label>
+      </div>
+      <div class="login-error" id="loginError"></div>
+      <div class="login-ok" id="loginOk"></div>
+      <button type="button" class="btn primary login-submit" id="authBtn">进入</button>
+    </div>
+  </div>
+
+  <div class="wrap app-shell hidden" id="appShell">
+    <header>
+      <div>
+        <h1>众人拾柴</h1>
+        <div class="sub">共享账本 · 勾选分摊 · 扫码备注名字+赞助</div>
+      </div>
+      <div class="user-box">
+        <div class="role" id="roleLabel">参与者</div>
+        <div class="name" id="meLabel">—</div>
+        <button type="button" class="btn ghost" id="logoutBtn">退出登录</button>
+      </div>
+    </header>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="pay">扫码支付</button>
+      <button class="tab" data-tab="works">作品明细</button>
+      <button class="tab" data-tab="pick">勾选结算</button>
+      <button class="tab" data-tab="summary">人名汇总</button>
+      <button class="tab admin-only" data-tab="people">人员库</button>
+      <button class="tab admin-only" data-tab="access">访问记录</button>
+    </div>
+
+    <section class="panel active" id="panel-pay">
+      <div class="note-box" id="payNoteBox">
+        扫码支付时，备注请填：<code id="suggestNote">你的名字赞助</code><br />
+        <span style="font-size:13px;opacity:.9;">必须带「赞助」字眼，方便管理员核对。</span>
+      </div>
+      <div class="hint">管理员在此上传微信/支付宝收款码截图；所有登录用户可见。</div>
+      <div class="toolbar admin-only">
+        <label class="field grow">
+          <span>付款码名称</span>
+          <input id="payLabel" placeholder="例如：微信收款 / 支付宝" value="微信收款码" />
+        </label>
+        <label class="field grow">
+          <span>选择截图</span>
+          <input id="payFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" />
+        </label>
+        <button class="btn primary" type="button" id="uploadPayBtn">上传付款码</button>
+      </div>
+      <div class="pay-grid" id="payGrid"></div>
+    </section>
+
+    <section class="panel" id="panel-works">
+      <div class="hint">图集按日期倒序。人均 = 售价 ÷ 购入人数。</div>
+      <div class="toolbar admin-only">
+        <label class="field grow"><span>图集名称</span><input id="gName" placeholder="图集名" /></label>
+        <label class="field"><span>售价（元）</span><input id="gPrice" type="number" min="0" step="0.01" /></label>
+        <label class="field grow"><span>购入人</span><input id="gBuyers" placeholder="小明, 小红" /></label>
+        <button class="btn primary" type="button" id="addGalleryBtn">添加图集</button>
+        <button class="btn ghost" type="button" id="reloadBatchBtn">载入本批</button>
+      </div>
+      <div class="stats" id="worksStats"></div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>选</th><th>图集名称</th><th>售价</th><th>购入人</th><th>人数</th><th>人均</th>
+              <th class="admin-only">操作</th>
+            </tr>
+          </thead>
+          <tbody id="galleryBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-pick">
+      <div class="hint">勾选后点「把我加入」，使用你的登录名作为购入人。</div>
+      <div class="toolbar">
+        <label class="field grow admin-only"><span>批量加人</span><input id="batchBuyers" placeholder="张三, 李四" /></label>
+        <button class="btn primary admin-only" type="button" id="batchAddBtn">追加到勾选</button>
+        <button class="btn primary" type="button" id="addMeBtn">把我加入勾选</button>
+        <button class="btn ghost" type="button" id="selectAllBtn">全选</button>
+        <button class="btn ghost" type="button" id="clearSelBtn">清空勾选</button>
+      </div>
+      <div class="calc-box" id="pickCalc"></div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>勾选</th><th>图集</th><th>售价</th><th>购入人</th><th>人均</th></tr></thead>
+          <tbody id="pickBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-summary">
+      <div class="hint">去重汇总。参与者只能改自己的已付；付完记得扫码备注「名字赞助」。</div>
+      <div class="stats" id="summaryStats"></div>
+      <div class="toolbar">
+        <button class="btn" type="button" id="exportCsvBtn">导出 CSV</button>
+        <button class="btn danger admin-only" type="button" id="resetPaidBtn">清空已付</button>
+        <button class="btn ghost" type="button" id="refreshBtn">刷新账本</button>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr><th>购入人</th><th>图集数</th><th>应付</th><th>已付</th><th>还需</th><th>状态</th></tr>
+          </thead>
+          <tbody id="summaryBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-people">
+      <div class="hint">管理员维护人员库。</div>
+      <div class="toolbar">
+        <label class="field grow"><span>新增人员</span><input id="newPerson" /></label>
+        <button class="btn primary" type="button" id="addPersonBtn">加入</button>
+      </div>
+      <div class="chip-row" id="peopleChips"></div>
+    </section>
+
+    <section class="panel" id="panel-access">
+      <div class="hint">记录的是<strong>对方浏览器自动探测的公网 IP + 登录名</strong>。经公网隧道时也能拿到真实访问 IP，无需手填。</div>
+      <div class="toolbar">
+        <button class="btn" type="button" id="refreshAccessBtn">刷新记录</button>
+      </div>
+      <h3 style="margin:0 0 10px;font-size:15px;">账号最近 IP</h3>
+      <div style="overflow-x:auto;margin-bottom:18px;">
+        <table>
+          <thead>
+            <tr><th>登录名</th><th>角色</th><th>最近访问 IP</th><th>最近登录时间</th></tr>
+          </thead>
+          <tbody id="userIpBody"></tbody>
+        </table>
+      </div>
+      <h3 style="margin:0 0 10px;font-size:15px;">登录/注册流水</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>登录名</th><th>访问 IP</th><th>代理节点</th><th>动作</th></tr>
+          </thead>
+          <tbody id="accessLogBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <p class="footer-note">访问记录保存登录名与对方 IP。</p>
+  </div>
+
+  <script>
+    const TOKEN_KEY = "gallery-split-bill-token";
+    let authMode = "login"; // login | register
+    let token = localStorage.getItem(TOKEN_KEY) || "";
+    let browserIp = "";
+    const state = {
+      me: "",
+      role: "",
+      people: [],
+      galleries: [],
+      paid: {},
+      selected: {},
+      paycodes: [],
+      payNoteHint: "支付备注请填：你的名字+赞助",
+      accessLogs: [],
+      accessUsers: [],
+    };
+
+    function money(n) {
+      return (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);
+    }
+    function parseNames(text) {
+      return String(text || "").split(/[,，、;\s]+/).map((s) => s.trim()).filter(Boolean);
+    }
+    function uniquePush(list, names) {
+      const set = new Set(list);
+      names.forEach((n) => set.add(n));
+      return Array.from(set);
+    }
+    function isAdmin() { return state.role === "admin"; }
+    function escapeHtml(s) {
+      return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    }
+    function escapeAttr(s) { return escapeHtml(s); }
+    function parseGalleryDate(name) {
+      const m = String(name || "").match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (!m) return 0;
+      return Date.UTC(+m[1], +m[2] - 1, +m[3]);
+    }
+    function sortGalleriesByDateDesc(list) {
+      return list.slice().sort((a, b) => {
+        const d = parseGalleryDate(b.name) - parseGalleryDate(a.name);
+        return d || String(a.name).localeCompare(String(b.name), "zh");
+      });
+    }
+    function uid() {
+      return "g_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    }
+    function perPerson(g) {
+      const n = (g.buyers || []).length;
+      return n ? (Number(g.price) || 0) / n : 0;
+    }
+    function billPayload() {
+      return {
+        people: state.people,
+        galleries: state.galleries,
+        paid: state.paid,
+      };
+    }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+      if (token) headers.Authorization = "Bearer " + token;
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (res.status === 401) {
+        token = "";
+        localStorage.removeItem(TOKEN_KEY);
+        showLogin();
+        throw new Error(data.error || "未登录");
+      }
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || data.message || ("请求失败 " + res.status));
+      }
+      return data;
+    }
+
+    async function refreshBill() {
+      const data = await api("/api/bill");
+      state.me = data.user.name;
+      state.role = data.user.role;
+      state.people = data.bill.people || [];
+      state.galleries = data.bill.galleries || [];
+      state.paid = data.bill.paid || {};
+      state.paycodes = data.paycodes || [];
+      state.payNoteHint = data.pay_note_hint || state.payNoteHint;
+      renderAll();
+    }
+
+    async function saveBill() {
+      const data = await api("/api/bill/save", {
+        method: "POST",
+        body: JSON.stringify({ bill: billPayload() }),
+      });
+      state.people = data.bill.people || [];
+      state.galleries = data.bill.galleries || [];
+      state.paid = data.bill.paid || {};
+      renderAll();
+    }
+
+    function showLogin() {
+      document.getElementById("loginGate").classList.remove("hidden");
+      document.getElementById("appShell").classList.add("hidden");
+    }
+    function showApp() {
+      document.getElementById("loginGate").classList.add("hidden");
+      document.getElementById("appShell").classList.remove("hidden");
+      applyRoleUI();
+      renderAll();
+    }
+    function applyRoleUI() {
+      document.querySelectorAll(".admin-only").forEach((el) => {
+        el.classList.toggle("hidden", !isAdmin());
+      });
+      document.getElementById("roleLabel").textContent = isAdmin() ? "管理员" : "参与者";
+      document.getElementById("meLabel").textContent = state.me || "—";
+      document.getElementById("suggestNote").textContent = (state.me || "你的名字") + "赞助";
+    }
+    function setTab(name) {
+      if ((name === "people" || name === "access") && !isAdmin()) name = "pay";
+      document.querySelectorAll(".tabs > .tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+      document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "panel-" + name));
+      if (name === "access" && isAdmin()) {
+        refreshAccessLogs().catch((e) => alert(e.message));
+      }
+    }
+
+    function fmtTime(ts) {
+      if (!ts) return "—";
+      const d = new Date(Number(ts) * 1000);
+      if (Number.isNaN(d.getTime())) return "—";
+      const p = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    }
+
+    async function refreshAccessLogs() {
+      const data = await api("/api/access-logs");
+      state.accessLogs = data.logs || [];
+      state.accessUsers = data.users || [];
+      renderAccess();
+    }
+
+    function renderAccess() {
+      const userBody = document.getElementById("userIpBody");
+      const logBody = document.getElementById("accessLogBody");
+      if (!userBody || !logBody) return;
+      if (!state.accessUsers.length) {
+        userBody.innerHTML = `<tr><td colspan="4" class="empty">暂无账号</td></tr>`;
+      } else {
+        userBody.innerHTML = state.accessUsers.map((u) => `
+          <tr>
+            <td>${escapeHtml(u.name)}</td>
+            <td>${u.role === "admin" ? "管理员" : "参与者"}</td>
+            <td><code>${escapeHtml(u.last_ip || "—")}</code></td>
+            <td>${fmtTime(u.last_login_at)}</td>
+          </tr>`).join("");
+      }
+      if (!state.accessLogs.length) {
+        logBody.innerHTML = `<tr><td colspan="5" class="empty">暂无访问记录</td></tr>`;
+      } else {
+        logBody.innerHTML = state.accessLogs.map((r) => `
+          <tr>
+            <td>${fmtTime(r.created_at)}</td>
+            <td>${escapeHtml(r.name)}</td>
+            <td><code>${escapeHtml(r.ip || "—")}</code></td>
+            <td><code>${escapeHtml(r.proxy_ip || "—")}</code></td>
+            <td>${r.action === "register" ? "注册" : "登录"}</td>
+          </tr>`).join("");
+      }
+    }
+    function setAuthMode(mode) {
+      authMode = mode;
+      document.querySelectorAll("[data-login-mode]").forEach((t) => t.classList.toggle("active", t.dataset.loginMode === mode));
+      document.getElementById("authBtn").textContent = mode === "register" ? "注册" : "登录进入";
+      document.getElementById("loginError").classList.remove("show");
+      document.getElementById("loginOk").classList.remove("show");
+    }
+    function showErr(msg) {
+      const el = document.getElementById("loginError");
+      el.textContent = msg;
+      el.classList.add("show");
+      document.getElementById("loginOk").classList.remove("show");
+    }
+    function showOk(msg) {
+      const el = document.getElementById("loginOk");
+      el.textContent = msg;
+      el.classList.add("show");
+      document.getElementById("loginError").classList.remove("show");
+    }
+
+    async function detectBrowserIp() {
+      const hint = document.getElementById("ipHint");
+      const endpoints = [
+        "https://api.ipify.org?format=json",
+        "https://api64.ipify.org?format=json",
+      ];
+      for (const url of endpoints) {
+        try {
+          const res = await fetch(url, { cache: "no-store" });
+          const data = await res.json();
+          if (data && data.ip) {
+            browserIp = String(data.ip).trim();
+            if (hint) hint.textContent = "已自动获取访问 IP：" + browserIp;
+            return browserIp;
+          }
+        } catch (_) {}
+      }
+      if (hint) hint.textContent = "未能自动获取公网 IP（仍可登录，将记录隧道侧地址）";
+      return "";
+    }
+
+    async function doAuth() {
+      const name = document.getElementById("authName").value.trim();
+      const password = document.getElementById("authPass").value;
+      if (!name) return showErr("请填写名字/账号");
+      if (password.length < 4) return showErr("密码至少 4 位");
+      if (!browserIp) await detectBrowserIp();
+      const payload = { name, password, browser_ip: browserIp || "" };
+      try {
+        if (authMode === "register") {
+          await api("/api/register", { method: "POST", body: JSON.stringify(payload) });
+          showOk("注册成功，正在登录…");
+        }
+        const data = await api("/api/login", { method: "POST", body: JSON.stringify(payload) });
+        token = data.token;
+        localStorage.setItem(TOKEN_KEY, token);
+        state.me = data.user.name;
+        state.role = data.user.role;
+        await refreshBill();
+        showApp();
+        setTab("pay");
+      } catch (e) {
+        showErr(e.message || String(e));
+      }
+    }
+
+    async function logout() {
+      try { await api("/api/logout", { method: "POST", body: "{}" }); } catch (_) {}
+      token = "";
+      localStorage.removeItem(TOKEN_KEY);
+      state.me = "";
+      state.role = "";
+      showLogin();
+    }
+
+    function buildSummary() {
+      const map = new Map();
+      state.galleries.forEach((g) => {
+        const share = perPerson(g);
+        (g.buyers || []).forEach((name) => {
+          if (!map.has(name)) map.set(name, { name, count: 0, total: 0, works: [] });
+          const row = map.get(name);
+          row.count += 1;
+          row.total += share;
+          row.works.push(g.name);
+        });
+      });
+      return Array.from(map.values()).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "zh"));
+    }
+
+    function renderPay() {
+      const grid = document.getElementById("payGrid");
+      if (!state.paycodes.length) {
+        grid.innerHTML = `<div class="empty">${isAdmin() ? "还没有付款码，请上方上传截图。" : "管理员尚未上传付款码。"}</div>`;
+        return;
+      }
+      grid.innerHTML = state.paycodes.map((p) => `
+        <div class="pay-card">
+          <img src="${escapeAttr(p.url)}" alt="${escapeAttr(p.label || "付款码")}" />
+          <div class="lab">${escapeHtml(p.label || "收款码")}</div>
+          ${isAdmin() ? `<button class="btn danger" type="button" data-del-pay="${escapeAttr(p.id)}">删除</button>` : ""}
+        </div>
+      `).join("");
+    }
+
+    function renderWorksStats() {
+      const totalPrice = state.galleries.reduce((s, g) => s + (Number(g.price) || 0), 0);
+      const buyerSet = new Set();
+      state.galleries.forEach((g) => (g.buyers || []).forEach((b) => buyerSet.add(b)));
+      document.getElementById("worksStats").innerHTML = `
+        <div class="stat"><div class="k">图集数</div><div class="v">${state.galleries.length}</div></div>
+        <div class="stat"><div class="k">总售价</div><div class="v">¥${money(totalPrice)}</div></div>
+        <div class="stat"><div class="k">去重人数</div><div class="v">${buyerSet.size}</div></div>`;
+    }
+
+    function renderGalleries() {
+      const body = document.getElementById("galleryBody");
+      state.galleries = sortGalleriesByDateDesc(state.galleries);
+      if (!state.galleries.length) {
+        body.innerHTML = `<tr><td colspan="7" class="empty">暂无图集</td></tr>`;
+        renderWorksStats();
+        return;
+      }
+      const admin = isAdmin();
+      body.innerHTML = state.galleries.map((g) => {
+        const buyers = g.buyers || [];
+        const checked = state.selected[g.id] ? "checked" : "";
+        return `<tr>
+          <td><input type="checkbox" data-sel="${g.id}" ${checked} /></td>
+          <td>${admin ? `<input value="${escapeAttr(g.name)}" data-edit-name="${g.id}" style="width:100%;min-width:140px;" />` : escapeHtml(g.name)}</td>
+          <td>${admin ? `<input class="paid-input" type="number" min="0" step="0.01" value="${escapeAttr(g.price)}" data-edit-price="${g.id}" />` : `<span class="money">¥${money(g.price)}</span>`}</td>
+          <td>
+            <div class="chip-row">${buyers.map((b) => admin
+              ? `<span class="chip">${escapeHtml(b)}<button type="button" data-rm-buyer="${g.id}" data-name="${escapeAttr(b)}">×</button></span>`
+              : `<span class="chip">${escapeHtml(b)}</span>`).join("") || '<span class="badge muted">暂无</span>'}</div>
+            ${admin ? `<div class="buyer-edit"><input placeholder="加人…" data-add-input="${g.id}" /><button class="btn" type="button" data-add-buyer="${g.id}">加</button></div>` : ""}
+          </td>
+          <td>${buyers.length}</td>
+          <td class="money">¥${money(perPerson(g))}</td>
+          ${admin ? `<td><button class="btn danger" type="button" data-del="${g.id}">删除</button></td>` : `<td class="admin-only hidden"></td>`}
+        </tr>`;
+      }).join("");
+      renderWorksStats();
+    }
+
+    function renderPick() {
+      const body = document.getElementById("pickBody");
+      state.galleries = sortGalleriesByDateDesc(state.galleries);
+      if (!state.galleries.length) {
+        body.innerHTML = `<tr><td colspan="5" class="empty">暂无图集</td></tr>`;
+        document.getElementById("pickCalc").innerHTML = "<div>未勾选</div>";
+        return;
+      }
+      body.innerHTML = state.galleries.map((g) => {
+        const checked = state.selected[g.id] ? "checked" : "";
+        const inMe = (g.buyers || []).includes(state.me);
+        return `<tr>
+          <td><input type="checkbox" data-sel="${g.id}" ${checked} /></td>
+          <td>${escapeHtml(g.name)}${inMe ? ' <span class="badge ok">已含我</span>' : ""}</td>
+          <td class="money">¥${money(g.price)}</td>
+          <td>${(g.buyers || []).map(escapeHtml).join("、") || "—"}</td>
+          <td class="money">¥${money(perPerson(g))}</td>
+        </tr>`;
+      }).join("");
+      const selected = state.galleries.filter((g) => state.selected[g.id]);
+      const sum = selected.reduce((s, g) => s + (Number(g.price) || 0), 0);
+      document.getElementById("pickCalc").innerHTML =
+        `当前：<strong>${escapeHtml(state.me)}</strong> · 勾选 ${selected.length} 部 · 合计 ¥${money(sum)}`;
+    }
+
+    function renderSummary() {
+      const rows = buildSummary();
+      const body = document.getElementById("summaryBody");
+      let totalDue = 0, totalPaid = 0, totalLeft = 0;
+      if (!rows.length) {
+        body.innerHTML = `<tr><td colspan="6" class="empty">暂无数据</td></tr>`;
+      } else {
+        body.innerHTML = rows.map((r) => {
+          const paid = Number(state.paid[r.name]) || 0;
+          const left = Math.max(0, r.total - paid);
+          totalDue += r.total; totalPaid += paid; totalLeft += left;
+          const status = left <= 0.009 ? '<span class="badge ok">已付清</span>'
+            : paid > 0 ? '<span class="badge warn">部分已付</span>'
+            : '<span class="badge muted">未付</span>';
+          const canEdit = isAdmin() || r.name === state.me;
+          return `<tr${r.name === state.me ? ' style="background:#f3faf7;"' : ""}>
+            <td>${escapeHtml(r.name)}${r.name === state.me ? ' <span class="badge ok">我</span>' : ""}</td>
+            <td>${r.count}</td>
+            <td class="money">¥${money(r.total)}</td>
+            <td>${canEdit
+              ? `<input class="paid-input" type="number" min="0" step="0.01" value="${money(paid)}" data-paid-name="${escapeAttr(r.name)}" />`
+              : `<span class="money">¥${money(paid)}</span>`}</td>
+            <td class="money">¥${money(left)}</td>
+            <td>${status}</td>
+          </tr>`;
+        }).join("");
+      }
+      document.getElementById("summaryStats").innerHTML = `
+        <div class="stat"><div class="k">人数</div><div class="v">${rows.length}</div></div>
+        <div class="stat"><div class="k">应付</div><div class="v">¥${money(totalDue)}</div></div>
+        <div class="stat"><div class="k">已付</div><div class="v">¥${money(totalPaid)}</div></div>
+        <div class="stat"><div class="k">还需</div><div class="v">¥${money(totalLeft)}</div></div>`;
+    }
+
+    function renderPeople() {
+      const box = document.getElementById("peopleChips");
+      if (!state.people.length) {
+        box.innerHTML = '<span class="badge muted">空</span>';
+        return;
+      }
+      box.innerHTML = state.people.map((p) =>
+        `<span class="chip">${escapeHtml(p)}<button type="button" data-rm-person="${escapeAttr(p)}">×</button></span>`
+      ).join("");
+    }
+
+    function renderAll() {
+      applyRoleUI();
+      renderPay();
+      renderGalleries();
+      renderPick();
+      renderSummary();
+      renderPeople();
+      renderAccess();
+    }
+
+    function exportCsv() {
+      const rows = buildSummary();
+      const lines = [["购入人","图集数","应付","已付","还需"].join(",")].concat(
+        rows.map((r) => {
+          const paid = Number(state.paid[r.name]) || 0;
+          return [r.name, r.count, money(r.total), money(paid), money(Math.max(0, r.total - paid))].join(",");
+        })
+      );
+      const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "众人拾柴.csv";
+      a.click();
+    }
+
+    // events
+    document.querySelectorAll("[data-login-mode]").forEach((t) => {
+      t.addEventListener("click", () => setAuthMode(t.dataset.loginMode));
+    });
+    document.getElementById("authBtn").addEventListener("click", doAuth);
+    document.getElementById("authPass").addEventListener("keydown", (e) => { if (e.key === "Enter") doAuth(); });
+    document.getElementById("logoutBtn").addEventListener("click", logout);
+    document.querySelectorAll(".tabs > .tab").forEach((t) => t.addEventListener("click", () => setTab(t.dataset.tab)));
+    document.getElementById("refreshBtn").addEventListener("click", () => refreshBill().catch((e) => alert(e.message)));
+    document.getElementById("refreshAccessBtn").addEventListener("click", () => refreshAccessLogs().catch((e) => alert(e.message)));
+    document.getElementById("exportCsvBtn").addEventListener("click", exportCsv);
+
+    document.getElementById("uploadPayBtn").addEventListener("click", async () => {
+      const file = document.getElementById("payFile").files[0];
+      const label = document.getElementById("payLabel").value.trim() || "收款码";
+      if (!file) return alert("请选择付款码截图");
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const data = await api("/api/paycodes/upload", {
+            method: "POST",
+            body: JSON.stringify({ label, filename: file.name, data: reader.result }),
+          });
+          state.paycodes = data.paycodes || [];
+          document.getElementById("payFile").value = "";
+          renderPay();
+          alert("上传成功");
+        } catch (e) {
+          alert(e.message);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById("addGalleryBtn").addEventListener("click", async () => {
+      if (!isAdmin()) return;
+      const name = document.getElementById("gName").value.trim();
+      const price = Number(document.getElementById("gPrice").value);
+      const buyers = parseNames(document.getElementById("gBuyers").value);
+      if (!name) return alert("请填名称");
+      state.people = uniquePush(state.people, buyers);
+      state.galleries.unshift({ id: uid(), name, price: price || 0, buyers });
+      document.getElementById("gName").value = "";
+      document.getElementById("gPrice").value = "";
+      document.getElementById("gBuyers").value = "";
+      try { await saveBill(); } catch (e) { alert(e.message); }
+    });
+
+    document.getElementById("reloadBatchBtn").addEventListener("click", async () => {
+      if (!isAdmin()) return;
+      if (!confirm("覆盖为本批默认图集？购入人与已付会清空。")) return;
+      try {
+        const data = await api("/api/bill/reset-batch", { method: "POST", body: "{}" });
+        state.galleries = data.bill.galleries || [];
+        state.paid = data.bill.paid || {};
+        state.selected = {};
+        renderAll();
+      } catch (e) { alert(e.message); }
+    });
+
+    document.getElementById("addMeBtn").addEventListener("click", async () => {
+      let n = 0;
+      state.galleries.forEach((g) => {
+        if (!state.selected[g.id]) return;
+        g.buyers = uniquePush(g.buyers || [], [state.me]);
+        n += 1;
+      });
+      if (!n) return alert("请先勾选作品");
+      state.people = uniquePush(state.people, [state.me]);
+      try { await saveBill(); } catch (e) { alert(e.message); }
+    });
+
+    document.getElementById("batchAddBtn").addEventListener("click", async () => {
+      if (!isAdmin()) return;
+      const names = parseNames(document.getElementById("batchBuyers").value);
+      if (!names.length) return alert("请输入人名");
+      let n = 0;
+      state.galleries.forEach((g) => {
+        if (!state.selected[g.id]) return;
+        g.buyers = uniquePush(g.buyers || [], names);
+        n += 1;
+      });
+      if (!n) return alert("请先勾选");
+      state.people = uniquePush(state.people, names);
+      document.getElementById("batchBuyers").value = "";
+      try { await saveBill(); } catch (e) { alert(e.message); }
+    });
+
+    document.getElementById("selectAllBtn").addEventListener("click", () => {
+      state.galleries.forEach((g) => { state.selected[g.id] = true; });
+      renderAll();
+    });
+    document.getElementById("clearSelBtn").addEventListener("click", () => {
+      state.selected = {};
+      renderAll();
+    });
+    document.getElementById("resetPaidBtn").addEventListener("click", async () => {
+      if (!isAdmin()) return;
+      if (!confirm("清空所有已付？")) return;
+      state.paid = {};
+      try { await saveBill(); } catch (e) { alert(e.message); }
+    });
+    document.getElementById("addPersonBtn").addEventListener("click", async () => {
+      if (!isAdmin()) return;
+      const names = parseNames(document.getElementById("newPerson").value);
+      if (!names.length) return;
+      state.people = uniquePush(state.people, names);
+      document.getElementById("newPerson").value = "";
+      try { await saveBill(); } catch (e) { alert(e.message); }
+    });
+
+    document.body.addEventListener("change", async (e) => {
+      const t = e.target;
+      if (t.dataset.sel) {
+        state.selected[t.dataset.sel] = t.checked;
+        renderPick();
+        renderGalleries();
+        return;
+      }
+      if (t.dataset.editName && isAdmin()) {
+        const g = state.galleries.find((x) => x.id === t.dataset.editName);
+        if (g) { g.name = t.value.trim() || g.name; try { await saveBill(); } catch (err) { alert(err.message); } }
+        return;
+      }
+      if (t.dataset.editPrice && isAdmin()) {
+        const g = state.galleries.find((x) => x.id === t.dataset.editPrice);
+        if (g) { g.price = Number(t.value) || 0; try { await saveBill(); } catch (err) { alert(err.message); } }
+        return;
+      }
+      if (t.dataset.paidName) {
+        const name = t.dataset.paidName;
+        if (!isAdmin() && name !== state.me) return;
+        state.paid[name] = Number(t.value) || 0;
+        try { await saveBill(); } catch (err) { alert(err.message); }
+      }
+    });
+
+    document.body.addEventListener("click", async (e) => {
+      const t = e.target.closest("button");
+      if (!t) return;
+      if (t.dataset.delPay) {
+        if (!isAdmin()) return;
+        if (!confirm("删除该付款码？")) return;
+        try {
+          const data = await api("/api/paycodes/delete", {
+            method: "POST",
+            body: JSON.stringify({ id: t.dataset.delPay }),
+          });
+          state.paycodes = data.paycodes || [];
+          renderPay();
+        } catch (err) { alert(err.message); }
+        return;
+      }
+      if (t.dataset.del) {
+        if (!isAdmin()) return;
+        if (!confirm("删除图集？")) return;
+        state.galleries = state.galleries.filter((g) => g.id !== t.dataset.del);
+        delete state.selected[t.dataset.del];
+        try { await saveBill(); } catch (err) { alert(err.message); }
+        return;
+      }
+      if (t.dataset.addBuyer && isAdmin()) {
+        const id = t.dataset.addBuyer;
+        const input = document.querySelector(`input[data-add-input="${id}"]`);
+        const names = parseNames(input && input.value);
+        if (!names.length) return;
+        const g = state.galleries.find((x) => x.id === id);
+        if (!g) return;
+        g.buyers = uniquePush(g.buyers || [], names);
+        state.people = uniquePush(state.people, names);
+        try { await saveBill(); } catch (err) { alert(err.message); }
+        return;
+      }
+      if (t.dataset.rmBuyer && isAdmin()) {
+        const g = state.galleries.find((x) => x.id === t.dataset.rmBuyer);
+        if (!g) return;
+        g.buyers = (g.buyers || []).filter((n) => n !== t.dataset.name);
+        try { await saveBill(); } catch (err) { alert(err.message); }
+        return;
+      }
+      if (t.dataset.rmPerson && isAdmin()) {
+        state.people = state.people.filter((p) => p !== t.dataset.rmPerson);
+        try { await saveBill(); } catch (err) { alert(err.message); }
+      }
+    });
+
+    (async function boot() {
+      setAuthMode("login");
+      detectBrowserIp();
+      if (!token) {
+        showLogin();
+        return;
+      }
+      try {
+        await refreshBill();
+        showApp();
+        setTab("pay");
+      } catch (_) {
+        showLogin();
+      }
+    })();
+  </script>
+</body>
+</html>

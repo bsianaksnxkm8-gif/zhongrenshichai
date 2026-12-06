@@ -1,0 +1,795 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""众人拾柴 · 公网/局域网小站（标准库，无额外依赖）"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+PAY_DIR = DATA_DIR / "paycodes"
+DB_PATH = DATA_DIR / "bill.db"
+STATIC_FILE = ROOT / "index.html"
+HOST = os.environ.get("SPLIT_BILL_HOST", "0.0.0.0")
+# 云平台（Render/Railway/Fly）用 PORT；本机可用 SPLIT_BILL_PORT
+PORT = int(os.environ.get("PORT") or os.environ.get("SPLIT_BILL_PORT") or "8766")
+PAY_NOTE_HINT = "支付备注请填：你的名字+赞助（例：小明赞助）"
+MAX_PAY_BYTES = 8 * 1024 * 1024
+ALLOWED_PAY_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+ADMIN_USER = "pinn"
+ADMIN_PASS = "8888888"
+
+DEFAULT_GALLERIES = [
+    {"name": "2026-12-05 陆嘉静重置 150p", "price": 20},
+    {"name": "2026-12-02 紫灵白衣 180p+12V", "price": 5},
+    {"name": "2026-11-29 陆雪琪睡衣2.0 187p+13V", "price": 5},
+    {"name": "2026-11-25 陆夫人 156p+9V", "price": 5},
+    {"name": "2026-11-23 伊芙BBC 142p+9V", "price": 5},
+    {"name": "2026-11-20 苏菇 150p+16V", "price": 5},
+    {"name": "2026-11-13 凤冰 178p+8V", "price": 5},
+    {"name": "2026-11-07 贺小凉 100p+19V 真实版", "price": 5},
+    {"name": "2026-8-21 云霄2.0", "price": 5},
+]
+
+_lock = threading.RLock()
+_sessions: dict[str, dict] = {}  # token -> {name, role, exp}
+
+
+def _hash_pw(password: str, salt: str) -> str:
+    return hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
+
+
+def _uid() -> str:
+    return "g_" + uuid.uuid4().hex[:12]
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _connect() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def get_meta(key: str, default):
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = ?", (key,)
+            ).fetchone()
+            if not row:
+                return default
+            return json.loads(row["value"])
+        finally:
+            conn.close()
+
+
+def set_meta(key: str, value) -> None:
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_paycodes() -> list:
+    items = get_meta("paycodes", [])
+    return items if isinstance(items, list) else []
+
+
+def save_paycodes(items: list) -> None:
+    set_meta("paycodes", items)
+
+
+def init_db() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    PAY_DIR.mkdir(parents=True, exist_ok=True)
+    with _lock:
+        conn = _connect()
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                  name TEXT PRIMARY KEY,
+                  role TEXT NOT NULL,
+                  salt TEXT NOT NULL,
+                  pw_hash TEXT NOT NULL,
+                  created_at REAL NOT NULL,
+                  last_ip TEXT,
+                  last_login_at REAL
+                );
+                CREATE TABLE IF NOT EXISTS meta (
+                  key TEXT PRIMARY KEY,
+                  value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS access_logs (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  name TEXT NOT NULL,
+                  ip TEXT NOT NULL,
+                  proxy_ip TEXT,
+                  action TEXT NOT NULL,
+                  user_agent TEXT,
+                  created_at REAL NOT NULL
+                );
+                """
+            )
+            # 兼容旧库补列
+            cols = {
+                r[1]
+                for r in conn.execute("PRAGMA table_info(users)").fetchall()
+            }
+            if "last_ip" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN last_ip TEXT")
+            if "last_login_at" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN last_login_at REAL")
+            log_cols = {
+                r[1]
+                for r in conn.execute("PRAGMA table_info(access_logs)").fetchall()
+            }
+            if "proxy_ip" not in log_cols:
+                conn.execute("ALTER TABLE access_logs ADD COLUMN proxy_ip TEXT")
+            row = conn.execute(
+                "SELECT 1 FROM users WHERE name = ?", (ADMIN_USER,)
+            ).fetchone()
+            if not row:
+                salt = secrets.token_hex(8)
+                conn.execute(
+                    "INSERT INTO users(name, role, salt, pw_hash, created_at) VALUES (?,?,?,?,?)",
+                    (ADMIN_USER, "admin", salt, _hash_pw(ADMIN_PASS, salt), _now()),
+                )
+            bill = conn.execute(
+                "SELECT value FROM meta WHERE key = 'bill'"
+            ).fetchone()
+            if not bill:
+                galleries = [
+                    {
+                        "id": _uid(),
+                        "name": g["name"],
+                        "price": g["price"],
+                        "buyers": [],
+                    }
+                    for g in DEFAULT_GALLERIES
+                ]
+                payload = {
+                    "people": [ADMIN_USER],
+                    "galleries": galleries,
+                    "paid": {},
+                }
+                conn.execute(
+                    "INSERT INTO meta(key, value) VALUES ('bill', ?)",
+                    (json.dumps(payload, ensure_ascii=False),),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_bill() -> dict:
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'bill'"
+            ).fetchone()
+            return json.loads(row["value"]) if row else {
+                "people": [],
+                "galleries": [],
+                "paid": {},
+            }
+        finally:
+            conn.close()
+
+
+def save_bill(bill: dict) -> None:
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('bill', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (json.dumps(bill, ensure_ascii=False),),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def find_user(name: str) -> dict | None:
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT name, role, salt, pw_hash FROM users WHERE name = ?",
+                (name,),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def create_user(name: str, password: str, role: str = "member") -> tuple[bool, str]:
+    name = name.strip()
+    if not name:
+        return False, "名字不能为空"
+    if len(name) > 32:
+        return False, "名字太长"
+    if name.lower() == ADMIN_USER.lower() and role != "admin":
+        return False, "该名字已保留给管理员"
+    if find_user(name):
+        return False, "该名字已注册"
+    salt = secrets.token_hex(8)
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT INTO users(name, role, salt, pw_hash, created_at) VALUES (?,?,?,?,?)",
+                (name, role, salt, _hash_pw(password, salt), _now()),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            return False, "该名字已注册"
+        finally:
+            conn.close()
+    bill = get_bill()
+    people = list(bill.get("people") or [])
+    if name not in people:
+        people.append(name)
+        bill["people"] = people
+        save_bill(bill)
+    return True, "注册成功"
+
+
+def verify_login(name: str, password: str) -> tuple[bool, str, dict | None]:
+    user = find_user(name.strip())
+    if not user:
+        return False, "账号不存在，请先注册", None
+    if _hash_pw(password, user["salt"]) != user["pw_hash"]:
+        return False, "密码错误", None
+    return True, "ok", {"name": user["name"], "role": user["role"]}
+
+
+def client_ip_from(handler: BaseHTTPRequestHandler) -> str:
+    """取访问者 IP（优先反向代理头，否则直连地址）。"""
+    xff = (handler.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    if xff:
+        return xff
+    xri = (handler.headers.get("X-Real-IP") or "").strip()
+    if xri:
+        return xri
+    return handler.client_address[0] if handler.client_address else ""
+
+
+_IP_RE = re.compile(
+    r"^(?:"
+    r"(?:\d{1,3}\.){3}\d{1,3}"
+    r"|"
+    r"[0-9a-fA-F:]+"
+    r")$"
+)
+
+
+def _looks_like_ip(value: str) -> bool:
+    v = (value or "").strip()
+    if not v or len(v) > 64:
+        return False
+    return bool(_IP_RE.match(v))
+
+
+def record_access(
+    name: str,
+    proxy_ip: str,
+    action: str,
+    user_agent: str = "",
+    browser_ip: str = "",
+) -> None:
+    """记录登录/注册：优先用浏览器自动探测的公网 IP，其次用请求侧 IP。"""
+    name = (name or "").strip()
+    proxy_ip = (proxy_ip or "").strip() or "unknown"
+    browser_ip = (browser_ip or "").strip()
+    # 经隧道时请求 IP 往往是节点 IP，浏览器探测的才是用户公网 IP
+    ip = browser_ip if _looks_like_ip(browser_ip) else proxy_ip
+    ua = (user_agent or "")[:300]
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "INSERT INTO access_logs(name, ip, proxy_ip, action, user_agent, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (name, ip, proxy_ip, action, ua, _now()),
+            )
+            if action == "login":
+                conn.execute(
+                    "UPDATE users SET last_ip = ?, last_login_at = ? WHERE name = ?",
+                    (ip, _now(), name),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def list_access_logs(limit: int = 200) -> list[dict]:
+    with _lock:
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, name, ip, proxy_ip, action, user_agent, created_at "
+                "FROM access_logs ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 1000)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def list_users_brief() -> list[dict]:
+    with _lock:
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                "SELECT name, role, created_at, last_ip, last_login_at "
+                "FROM users ORDER BY (last_login_at IS NULL), last_login_at DESC, name"
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def issue_token(user: dict) -> str:
+    token = secrets.token_urlsafe(24)
+    _sessions[token] = {
+        "name": user["name"],
+        "role": user["role"],
+        "exp": _now() + 7 * 24 * 3600,
+    }
+    return token
+
+
+def session_user(token: str | None) -> dict | None:
+    if not token:
+        return None
+    info = _sessions.get(token)
+    if not info:
+        return None
+    if info["exp"] < _now():
+        _sessions.pop(token, None)
+        return None
+    return {"name": info["name"], "role": info["role"]}
+
+
+def revoke_token(token: str | None) -> None:
+    if token:
+        _sessions.pop(token, None)
+
+
+def list_lan_ips() -> list[str]:
+    ips: list[str] = []
+    try:
+        hostname = socket.gethostname()
+        for info in socket.getaddrinfo(hostname, None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip not in ips and not ip.startswith("127."):
+            ips.insert(0, ip)
+    except OSError:
+        pass
+    return ips
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ZhongRenShiChai/1.0"
+
+    def log_message(self, fmt: str, *args) -> None:
+        print(f"[{self.log_date_time_string()}] {self.address_string()} {fmt % args}")
+
+    def _cors(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+
+    def _json(self, code: int, payload: dict) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self._cors()
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        body = self.rfile.read(length)
+        try:
+            return json.loads(body.decode("utf-8"))
+        except json.JSONDecodeError:
+            return {}
+
+    def _token(self) -> str | None:
+        auth = self.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return None
+
+    def _auth(self) -> dict | None:
+        return session_user(self._token())
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            self._serve_index()
+            return
+        if path.startswith("/uploads/pay/"):
+            self._serve_pay_file(path)
+            return
+        if path == "/api/health":
+            self._json(200, {
+                "ok": True,
+                "ips": list_lan_ips(),
+                "port": PORT,
+                "pay_note_hint": PAY_NOTE_HINT,
+            })
+            return
+        if path == "/api/me":
+            user = self._auth()
+            if not user:
+                self._json(401, {"ok": False, "error": "未登录"})
+                return
+            self._json(200, {"ok": True, "user": user})
+            return
+        if path == "/api/bill":
+            user = self._auth()
+            if not user:
+                self._json(401, {"ok": False, "error": "未登录"})
+                return
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "bill": get_bill(),
+                    "user": user,
+                    "paycodes": get_paycodes(),
+                    "pay_note_hint": PAY_NOTE_HINT,
+                },
+            )
+            return
+        if path == "/api/paycodes":
+            user = self._auth()
+            if not user:
+                self._json(401, {"ok": False, "error": "未登录"})
+                return
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "paycodes": get_paycodes(),
+                    "pay_note_hint": PAY_NOTE_HINT,
+                    "suggest_note": f"{user['name']}赞助",
+                },
+            )
+            return
+        if path == "/api/access-logs":
+            user = self._auth()
+            if not user or user["role"] != "admin":
+                self._json(403, {"ok": False, "error": "需要管理员"})
+                return
+            self._json(200, {
+                "ok": True,
+                "logs": list_access_logs(300),
+                "users": list_users_brief(),
+            })
+            return
+        self._json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        data = self._read_json()
+
+        if path == "/api/register":
+            name = str(data.get("name") or "").strip()
+            password = str(data.get("password") or "")
+            browser_ip = str(data.get("browser_ip") or "").strip()
+            if len(password) < 4:
+                self._json(400, {"ok": False, "error": "密码至少 4 位"})
+                return
+            ok, msg = create_user(name, password, "member")
+            if ok:
+                record_access(
+                    name,
+                    client_ip_from(self),
+                    "register",
+                    self.headers.get("User-Agent") or "",
+                    browser_ip=browser_ip,
+                )
+            self._json(200 if ok else 400, {"ok": ok, "error": None if ok else msg, "message": msg})
+            return
+
+        if path == "/api/login":
+            name = str(data.get("name") or "").strip()
+            password = str(data.get("password") or "")
+            browser_ip = str(data.get("browser_ip") or "").strip()
+            ok, msg, user = verify_login(name, password)
+            if not ok or not user:
+                self._json(401, {"ok": False, "error": msg})
+                return
+            proxy_ip = client_ip_from(self)
+            record_access(
+                user["name"],
+                proxy_ip,
+                "login",
+                self.headers.get("User-Agent") or "",
+                browser_ip=browser_ip,
+            )
+            shown_ip = browser_ip if _looks_like_ip(browser_ip) else proxy_ip
+            token = issue_token(user)
+            self._json(200, {
+                "ok": True,
+                "token": token,
+                "user": user,
+                "ip": shown_ip,
+            })
+            return
+
+        if path == "/api/logout":
+            revoke_token(self._token())
+            self._json(200, {"ok": True})
+            return
+
+        if path == "/api/bill/save":
+            user = self._auth()
+            if not user:
+                self._json(401, {"ok": False, "error": "未登录"})
+                return
+            bill = data.get("bill")
+            if not isinstance(bill, dict):
+                self._json(400, {"ok": False, "error": "数据格式错误"})
+                return
+            if user["role"] != "admin":
+                # 参与者：只允许改自己的 paid，以及把自己加入 buyers
+                current = get_bill()
+                merged = _member_merge(current, bill, user["name"])
+                save_bill(merged)
+                self._json(200, {"ok": True, "bill": merged})
+                return
+            # 管理员全量保存
+            people = bill.get("people") or []
+            if not isinstance(people, list):
+                people = []
+            galleries = bill.get("galleries") or []
+            paid = bill.get("paid") or {}
+            if not isinstance(galleries, list) or not isinstance(paid, dict):
+                self._json(400, {"ok": False, "error": "账本字段错误"})
+                return
+            cleaned = {
+                "people": [str(x) for x in people],
+                "galleries": galleries,
+                "paid": {str(k): float(v or 0) for k, v in paid.items()},
+            }
+            save_bill(cleaned)
+            self._json(200, {"ok": True, "bill": cleaned})
+            return
+
+        if path == "/api/bill/reset-batch":
+            user = self._auth()
+            if not user or user["role"] != "admin":
+                self._json(403, {"ok": False, "error": "需要管理员"})
+                return
+            bill = get_bill()
+            bill["galleries"] = [
+                {"id": _uid(), "name": g["name"], "price": g["price"], "buyers": []}
+                for g in DEFAULT_GALLERIES
+            ]
+            bill["paid"] = {}
+            save_bill(bill)
+            self._json(200, {"ok": True, "bill": bill})
+            return
+
+        if path == "/api/paycodes/upload":
+            user = self._auth()
+            if not user or user["role"] != "admin":
+                self._json(403, {"ok": False, "error": "需要管理员"})
+                return
+            label = str(data.get("label") or "收款码").strip() or "收款码"
+            filename = str(data.get("filename") or "pay.png")
+            b64 = str(data.get("data") or "")
+            if "," in b64 and b64.lower().startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(b64, validate=False)
+            except Exception:
+                self._json(400, {"ok": False, "error": "图片数据无效"})
+                return
+            if not raw or len(raw) > MAX_PAY_BYTES:
+                self._json(400, {"ok": False, "error": "图片为空或超过 8MB"})
+                return
+            ext = Path(filename).suffix.lower()
+            if ext not in ALLOWED_PAY_EXT:
+                ext = ".png"
+            pid = "pay_" + uuid.uuid4().hex[:10]
+            stored = f"{pid}{ext}"
+            PAY_DIR.mkdir(parents=True, exist_ok=True)
+            (PAY_DIR / stored).write_bytes(raw)
+            items = get_paycodes()
+            items.append({
+                "id": pid,
+                "label": label,
+                "file": stored,
+                "url": f"/uploads/pay/{stored}",
+                "created_at": _now(),
+            })
+            save_paycodes(items)
+            self._json(200, {
+                "ok": True,
+                "paycodes": items,
+                "pay_note_hint": PAY_NOTE_HINT,
+            })
+            return
+
+        if path == "/api/paycodes/delete":
+            user = self._auth()
+            if not user or user["role"] != "admin":
+                self._json(403, {"ok": False, "error": "需要管理员"})
+                return
+            pid = str(data.get("id") or "").strip()
+            items = get_paycodes()
+            keep = []
+            removed = None
+            for it in items:
+                if it.get("id") == pid:
+                    removed = it
+                else:
+                    keep.append(it)
+            if not removed:
+                self._json(404, {"ok": False, "error": "未找到该付款码"})
+                return
+            fp = PAY_DIR / str(removed.get("file") or "")
+            if fp.is_file():
+                try:
+                    fp.unlink()
+                except OSError:
+                    pass
+            save_paycodes(keep)
+            self._json(200, {"ok": True, "paycodes": keep})
+            return
+
+        self._json(404, {"ok": False, "error": "not found"})
+
+    def _serve_index(self) -> None:
+        raw = STATIC_FILE.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self._cors()
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _serve_pay_file(self, path: str) -> None:
+        name = unquote(path.rsplit("/", 1)[-1])
+        if not re.fullmatch(r"pay_[a-f0-9]+\.(png|jpg|jpeg|webp|gif)", name, re.I):
+            self._json(404, {"ok": False, "error": "invalid file"})
+            return
+        fp = PAY_DIR / name
+        if not fp.is_file():
+            self._json(404, {"ok": False, "error": "file not found"})
+            return
+        raw = fp.read_bytes()
+        ext = fp.suffix.lower()
+        ctype = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }.get(ext, "application/octet-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+def _member_merge(current: dict, incoming: dict, me: str) -> dict:
+    """参与者只能：改自己的已付；在现有图集 buyers 中加入/保持自己（不可删别人、不可改价）。"""
+    out = {
+        "people": list(current.get("people") or []),
+        "galleries": [],
+        "paid": dict(current.get("paid") or {}),
+    }
+    if me not in out["people"]:
+        out["people"].append(me)
+
+    # paid：只接受自己的金额
+    inc_paid = incoming.get("paid") or {}
+    if isinstance(inc_paid, dict) and me in inc_paid:
+        try:
+            out["paid"][me] = float(inc_paid[me] or 0)
+        except (TypeError, ValueError):
+            pass
+
+    cur_map = {g.get("id"): g for g in (current.get("galleries") or []) if isinstance(g, dict)}
+    inc_map = {g.get("id"): g for g in (incoming.get("galleries") or []) if isinstance(g, dict)}
+
+    for gid, cg in cur_map.items():
+        buyers = list(cg.get("buyers") or [])
+        ig = inc_map.get(gid)
+        if ig:
+            ibuyers = list(ig.get("buyers") or [])
+            if me in ibuyers and me not in buyers:
+                buyers.append(me)
+            # 不允许参与者把自己以外的人删掉；若参与者请求移除自己则允许
+            if me not in ibuyers and me in buyers:
+                buyers = [b for b in buyers if b != me]
+        out["galleries"].append(
+            {
+                "id": cg.get("id"),
+                "name": cg.get("name"),
+                "price": cg.get("price"),
+                "buyers": buyers,
+            }
+        )
+    return out
+
+
+def main() -> None:
+    init_db()
+    httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    ips = list_lan_ips() or ["127.0.0.1"]
+    print("=" * 56)
+    print("众人拾柴已启动")
+    print(f"本机:   http://127.0.0.1:{PORT}/")
+    for ip in ips:
+        print(f"局域网: http://{ip}:{PORT}/")
+    print("公网请另开 Cloudflare Tunnel / start-public.bat")
+    print("其他人请先「注册」再登录；登录名=购入人名字")
+    print("按 Ctrl+C 停止")
+    print("=" * 56)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止")
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()
