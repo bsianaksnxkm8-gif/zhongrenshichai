@@ -100,6 +100,12 @@
     .ship-card h3, .order-card h3 { margin:0; font-size:16px; }
     .ship-meta, .order-meta { font-size:13px; color:var(--muted); }
     .ship-items, .order-items { margin:0; padding-left:18px; font-size:13px; line-height:1.55; color:var(--ink); }
+    .ship-row {
+      display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; align-items:center;
+      border-top:1px dashed var(--line); padding:10px 0; font-size:13px;
+    }
+    .ship-row:first-of-type { border-top:0; padding-top:4px; }
+    .ship-row .ship-row-main { flex:1; min-width:200px; line-height:1.45; }
   </style>
 </head>
 <body>
@@ -221,7 +227,7 @@
     </section>
 
     <section class="panel" id="panel-ship">
-      <div class="hint">仅管理员可操作。按<strong>人员</strong>列出未发货作品；点「发货」= <strong>彻底结清</strong>并写入对方的「我的订单」。下方可撤销误发。</div>
+      <div class="hint">仅管理员可操作。按人员列出未发货作品；请<strong>逐部点「发货」</strong>（不会一次全发）。发货后该部写入对方「我的订单」，并结清该部份额。下方可撤销误发。</div>
       <div class="stats" id="shipStats"></div>
       <div class="ship-list" id="shipList"></div>
       <h3 style="margin:22px 0 10px;font-size:15px;">最近发货（可撤销）</h3>
@@ -995,7 +1001,8 @@
 
       refreshWorksAndPick();
       scheduleSave();
-      setTab("orders");
+      alert(`已向「${name}」发货并彻底结清。对方登录后可在「我的订单」查看。`);
+      setTab("ship");
     }
 
     function unshipOrder(orderId) {
