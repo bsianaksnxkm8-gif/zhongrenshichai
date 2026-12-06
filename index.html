@@ -999,12 +999,7 @@
       const prev = shippedIdsFor(name);
       prev.add(String(g.id));
       state.shipped[name] = Array.from(prev);
-
-      // 结清已发货部分：paid 至少覆盖此人全部已发货作品份额
-      const shippedShare = state.galleries
-        .filter((x) => (x.buyers || []).includes(name) && prev.has(String(x.id)))
-        .reduce((s, x) => s + perPerson(x), 0);
-      state.paid[name] = Number(money(Math.max(Number(state.paid[name]) || 0, shippedShare)));
+      // 发货 ≠ 结清：金额仍由「人名汇总」手动验收
 
       refreshWorksAndPick();
       scheduleSave();
