@@ -9,3 +9,10 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.13.0"
+      # 在 Render Dashboard → Environment 里填真实 Token（勿写进仓库）
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_REPO
+        value: bsianaksnxkm8-gif/zhongrenshichai
+      - key: GITHUB_DATA_BRANCH
+        value: persist-data

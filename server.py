@@ -20,13 +20,19 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent
-DATA_DIR = ROOT / "data"
+# Render 持久盘可挂到 /var/data；也可用 GitHub 快照恢复（见 persist_github）
+DATA_DIR = Path(os.environ.get("DATA_DIR") or (ROOT / "data"))
 PAY_DIR = DATA_DIR / "paycodes"
 DB_PATH = DATA_DIR / "bill.db"
 STATIC_FILE = ROOT / "index.html"
 HOST = os.environ.get("SPLIT_BILL_HOST", "0.0.0.0")
 # 云平台（Render/Railway/Fly）用 PORT；本机可用 SPLIT_BILL_PORT
 PORT = int(os.environ.get("PORT") or os.environ.get("SPLIT_BILL_PORT") or "8766")
+
+try:
+    import persist_github
+except ImportError:  # pragma: no cover
+    persist_github = None  # type: ignore
 PAY_NOTE_HINT = "支付备注请填：你的名字+赞助（例：小明赞助）"
 MAX_PAY_BYTES = 8 * 1024 * 1024
 ALLOWED_PAY_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -104,6 +110,12 @@ def get_paycodes() -> list:
 
 def save_paycodes(items: list) -> None:
     set_meta("paycodes", items)
+    _persist_later()
+
+
+def _persist_later() -> None:
+    if persist_github is not None:
+        persist_github.schedule_push(DB_PATH, PAY_DIR)
 
 
 def init_db() -> None:
@@ -243,6 +255,7 @@ def save_bill(bill: dict) -> None:
             conn.commit()
         finally:
             conn.close()
+    _persist_later()
 
 
 def find_user(name: str) -> dict | None:
@@ -356,6 +369,7 @@ def record_access(
             conn.commit()
         finally:
             conn.close()
+    _persist_later()
 
 
 def list_access_logs(limit: int = 200) -> list[dict]:
@@ -487,12 +501,16 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_pay_file(path)
             return
         if path == "/api/health":
-            self._json(200, {
+            payload = {
                 "ok": True,
                 "ips": list_lan_ips(),
                 "port": PORT,
                 "pay_note_hint": PAY_NOTE_HINT,
-            })
+                "data_dir": str(DATA_DIR),
+            }
+            if persist_github is not None:
+                payload["persist"] = persist_github.status()
+            self._json(200, payload)
             return
         if path == "/api/me":
             user = self._auth()
@@ -806,16 +824,25 @@ def _member_merge(current: dict, incoming: dict, me: str) -> dict:
 
 
 def main() -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    PAY_DIR.mkdir(parents=True, exist_ok=True)
+    # 先从 GitHub 拉快照，再 init（避免空库盖掉云端数据）
+    if persist_github is not None and persist_github.enabled():
+        print("[persist] GitHub 持久化已启用，正在尝试恢复…")
+        persist_github.restore_snapshot(DB_PATH, PAY_DIR)
+    else:
+        print("[persist] 未配置 GITHUB_TOKEN，Redeploy 后本地库可能丢失")
     init_db()
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     ips = list_lan_ips() or ["127.0.0.1"]
     print("=" * 56)
     print("众人拾柴已启动")
     print(f"本机:   http://127.0.0.1:{PORT}/")
+    print(f"数据目录: {DATA_DIR}")
     for ip in ips:
         print(f"局域网: http://{ip}:{PORT}/")
-    print("公网请另开 Cloudflare Tunnel / start-public.bat")
-    print("其他人请先「注册」再登录；登录名=购入人名字")
+    if persist_github is not None:
+        print(f"持久化: {persist_github.status()}")
     print("按 Ctrl+C 停止")
     print("=" * 56)
     try:
