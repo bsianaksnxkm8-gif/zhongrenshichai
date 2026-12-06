@@ -133,7 +133,7 @@
 
     <div class="tabs">
       <button class="tab active" data-tab="works">作品明细</button>
-      <button class="tab" data-tab="pick">勾选结算</button>
+      <button class="tab" data-tab="pick">我的结算</button>
       <button class="tab" data-tab="summary">人名汇总</button>
       <button class="tab admin-only" data-tab="people">人员库</button>
       <button class="tab admin-only" data-tab="access">访问记录</button>
@@ -141,13 +141,20 @@
     </div>
 
     <section class="panel active" id="panel-works">
-      <div class="hint">图集按日期倒序。人均 = 售价 ÷ 购入人数。</div>
+      <div class="hint">在本页加入作品：点「加我 / 移除我」，或勾选后「把我加入勾选」。人均 = 售价 ÷ 购入人数。</div>
       <div class="toolbar admin-only">
         <label class="field grow"><span>图集名称</span><input id="gName" placeholder="图集名" /></label>
         <label class="field"><span>售价（元）</span><input id="gPrice" type="number" min="0" step="0.01" /></label>
         <label class="field grow"><span>购入人</span><input id="gBuyers" placeholder="小明, 小红" /></label>
         <button class="btn primary" type="button" id="addGalleryBtn">添加图集</button>
         <button class="btn ghost" type="button" id="reloadBatchBtn">载入本批</button>
+      </div>
+      <div class="toolbar">
+        <label class="field grow admin-only"><span>批量加人到勾选</span><input id="batchBuyers" placeholder="张三, 李四" /></label>
+        <button class="btn primary admin-only" type="button" id="batchAddBtn">追加到勾选</button>
+        <button class="btn primary" type="button" id="addMeBtn">把我加入勾选</button>
+        <button class="btn ghost" type="button" id="selectAllBtn" title="只勾选尚未加入的作品">全选未加入</button>
+        <button class="btn ghost" type="button" id="clearSelBtn">清空勾选</button>
       </div>
       <div class="stats" id="worksStats"></div>
       <div style="overflow-x:auto;">
@@ -164,18 +171,17 @@
     </section>
 
     <section class="panel" id="panel-pick">
-      <div class="hint">勾选后点「把我加入」，使用你的登录名作为购入人。</div>
-      <div class="toolbar">
-        <label class="field grow admin-only"><span>批量加人</span><input id="batchBuyers" placeholder="张三, 李四" /></label>
-        <button class="btn primary admin-only" type="button" id="batchAddBtn">追加到勾选</button>
-        <button class="btn primary" type="button" id="addMeBtn">把我加入勾选</button>
-        <button class="btn ghost" type="button" id="selectAllBtn" title="只勾选尚未加入的作品">全选未加入</button>
-        <button class="btn ghost" type="button" id="clearSelBtn">清空勾选</button>
-      </div>
+      <div class="hint">这里<strong>不再勾选</strong>。只展示你已在「作品明细」加入的作品，并按<strong>当前人均</strong>算出应付。若你已结算过、后来又有人加入导致份额变少，多出来的钱会显示为<strong>可抵扣</strong>，用来冲减之后新加入的作品。</div>
+      <div class="stats" id="settleStats"></div>
+      <div class="note-box" id="settleCreditBox" style="display:none;"></div>
       <div class="calc-box" id="pickCalc"></div>
       <div style="overflow-x:auto;">
         <table>
-          <thead><tr><th>勾选</th><th>图集</th><th>售价</th><th>购入人</th><th>人均</th></tr></thead>
+          <thead>
+            <tr>
+              <th>图集</th><th>售价</th><th>购入人</th><th>人数</th><th>我的份额</th>
+            </tr>
+          </thead>
           <tbody id="pickBody"></tbody>
         </table>
       </div>
@@ -391,13 +397,24 @@
       });
     }
 
+    function myJoinedWorks() {
+      return sortGalleriesByDateDesc(
+        state.galleries.filter((g) => (g.buyers || []).includes(state.me))
+      );
+    }
+
+    function mySettleNumbers() {
+      const mine = myJoinedWorks();
+      const shareTotal = mine.reduce((s, g) => s + perPerson(g), 0);
+      const paid = Number(state.paid[state.me]) || 0;
+      const dueNow = Math.max(0, shareTotal - paid);
+      const credit = Math.max(0, paid - shareTotal);
+      return { mine, shareTotal, paid, dueNow, credit };
+    }
+
     function updatePickCalcOnly() {
-      const el = document.getElementById("pickCalc");
-      if (!el) return;
-      const selected = state.galleries.filter((g) => state.selected[g.id]);
-      const sum = selected.reduce((s, g) => s + (Number(g.price) || 0), 0);
-      el.innerHTML =
-        `当前：<strong>${escapeHtml(state.me)}</strong> · 勾选 ${selected.length} 部 · 合计 ¥${money(sum)}`;
+      // 兼容旧调用：改为刷新结算区
+      renderPick();
     }
 
     function refreshWorksAndPick() {
@@ -635,27 +652,59 @@
 
     function renderPick() {
       const body = document.getElementById("pickBody");
-      state.galleries = sortGalleriesByDateDesc(state.galleries);
-      if (!state.galleries.length) {
-        body.innerHTML = `<tr><td colspan="5" class="empty">暂无图集</td></tr>`;
-        document.getElementById("pickCalc").innerHTML = "<div>未勾选</div>";
+      const stats = document.getElementById("settleStats");
+      const creditBox = document.getElementById("settleCreditBox");
+      const calc = document.getElementById("pickCalc");
+      const { mine, shareTotal, paid, dueNow, credit } = mySettleNumbers();
+
+      if (stats) {
+        stats.innerHTML = `
+          <div class="stat"><div class="k">我参与</div><div class="v">${mine.length}</div></div>
+          <div class="stat"><div class="k">当前份额合计</div><div class="v">¥${money(shareTotal)}</div></div>
+          <div class="stat"><div class="k">已结算/已付</div><div class="v">¥${money(paid)}</div></div>
+          <div class="stat"><div class="k">现在还需付</div><div class="v">¥${money(dueNow)}</div></div>
+          <div class="stat"><div class="k">可抵扣余额</div><div class="v">¥${money(credit)}</div></div>`;
+      }
+
+      if (creditBox) {
+        if (credit > 0.009) {
+          creditBox.style.display = "";
+          creditBox.innerHTML = `
+            你已结算金额大于当前份额（可能后来又有人加入摊薄了人均）。<br />
+            多出来的 <code>¥${money(credit)}</code> 可作为<strong>抵扣</strong>：之后在「作品明细」再加入新作品时，会先冲这笔余额，不够再补差。`;
+        } else if (dueNow > 0.009) {
+          creditBox.style.display = "";
+          creditBox.innerHTML = `
+            当前还需支付 <code>¥${money(dueNow)}</code>。请到「扫描赞助」付款，备注 <code>${escapeHtml(state.me)}赞助</code>，管理员入账后这里会更新。`;
+        } else if (mine.length) {
+          creditBox.style.display = "";
+          creditBox.innerHTML = `当前份额已结清，无需再付。若再加入新作品，会按新的人均重新计算。`;
+        } else {
+          creditBox.style.display = "none";
+          creditBox.innerHTML = "";
+        }
+      }
+
+      if (calc) {
+        calc.innerHTML = `结算人：<strong>${escapeHtml(state.me || "—")}</strong>
+          · 份额按<strong>此刻购入人数</strong>重算
+          · 已付作抵扣后，还需 <strong>¥${money(dueNow)}</strong>`;
+      }
+
+      if (!mine.length) {
+        body.innerHTML = `<tr><td colspan="5" class="empty">你还没有加入任何作品，请先到「作品明细」点「加我」。</td></tr>`;
         return;
       }
-      body.innerHTML = state.galleries.map((g) => {
-        const checked = state.selected[g.id] ? "checked" : "";
-        const inMe = (g.buyers || []).includes(state.me);
+      body.innerHTML = mine.map((g) => {
+        const buyers = g.buyers || [];
         return `<tr>
-          <td><input type="checkbox" data-sel="${g.id}" ${checked} /></td>
-          <td>${escapeHtml(g.name)}${inMe ? ' <span class="badge ok">已含我</span>' : ""}</td>
+          <td>${escapeHtml(g.name)}</td>
           <td class="money">¥${money(g.price)}</td>
-          <td>${(g.buyers || []).map(escapeHtml).join("、") || "—"}</td>
+          <td>${buyers.map(escapeHtml).join("、") || "—"}</td>
+          <td>${buyers.length}</td>
           <td class="money">¥${money(perPerson(g))}</td>
         </tr>`;
       }).join("");
-      const selected = state.galleries.filter((g) => state.selected[g.id]);
-      const sum = selected.reduce((s, g) => s + (Number(g.price) || 0), 0);
-      document.getElementById("pickCalc").innerHTML =
-        `当前：<strong>${escapeHtml(state.me)}</strong> · 勾选 ${selected.length} 部 · 合计 ¥${money(sum)}`;
     }
 
     function renderSummary() {
