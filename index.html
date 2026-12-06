@@ -234,7 +234,10 @@
     </section>
 
     <section class="panel" id="panel-pick">
-      <div class="hint">按<strong>当前人数</strong>重算你的份额合计。已验收金额会保留：后人加入导致人均变少时，多出来的钱变成<strong>可抵扣</strong>，加入其它图集时自动冲减；不够再补差。</div>
+      <div class="hint">
+        <strong>抵扣怎么算：</strong>管理员在「人名汇总」点「记已结清」后，你的「已验收」金额会保留。
+        若后来又有人加入、人均变少，多出来的钱就是<strong>可抵扣</strong>；你再加入其它作品时，系统用「当前应付 − 已验收」自动冲减，只需补差额（不必退款再重付）。
+      </div>
       <div class="stats" id="settleStats"></div>
       <div class="note-box" id="settleCreditBox" style="display:none;"></div>
       <div class="calc-box" id="pickCalc"></div>
@@ -251,7 +254,9 @@
     </section>
 
     <section class="panel" id="panel-summary">
-      <div class="hint">管理员<strong>手动验收</strong>赞助金额（与发货无关）。已验收金额会一直保留：后人加入摊薄人均后，多出的部分显示为<strong>可抵扣</strong>，对方再加入其它图集时自动抵扣，只需补差额。</div>
+      <div class="hint">
+        管理员<strong>手动验收</strong>赞助（与发货无关）。例：某人当时应付 ¥10 已验收 → 后人加入后应付变 ¥7 → 可抵扣 ¥3；再加入新作品 +¥4 → 应付 ¥11，已验收 ¥10，只需再付 ¥1。点「记已结清」把已验收更新为当前应付全额。
+      </div>
       <div class="stats" id="summaryStats"></div>
       <div class="toolbar">
         <button class="btn" type="button" id="exportCsvBtn">导出 CSV</button>
@@ -272,7 +277,7 @@
     </section>
 
     <section class="panel" id="panel-ship">
-      <div class="hint">仅管理员可操作。按人员列出未发货作品；请<strong>逐部点「发货」</strong>（不会一次全发）。发货只表示作品已交付，<strong>不改金额结清</strong>；收款验收请到「人名汇总」手动记已结清。下方可撤销误发。</div>
+      <div class="hint">仅管理员可操作。可<strong>逐部发货</strong>，或点此人「一键发货」发完其全部未发货作品。发货只表示交付，<strong>不改金额</strong>；收款请到「人名汇总」验收。</div>
       <div class="stats" id="shipStats"></div>
       <div class="ship-list" id="shipList"></div>
       <h3 style="margin:22px 0 10px;font-size:15px;">最近发货（可撤销）</h3>
@@ -576,12 +581,32 @@
       renderPick();
     }
 
+    function withScrollPreserve(fn) {
+      const y = window.scrollY || window.pageYOffset || 0;
+      const x = window.scrollX || window.pageXOffset || 0;
+      fn();
+      requestAnimationFrame(() => {
+        window.scrollTo(x, y);
+        requestAnimationFrame(() => window.scrollTo(x, y));
+      });
+    }
+
     function refreshWorksAndPick() {
-      renderGalleries();
-      renderPick();
-      renderSummary();
-      renderShip();
-      renderOrders();
+      withScrollPreserve(() => {
+        renderGalleries();
+        renderPick();
+        renderSummary();
+        renderShip();
+        renderOrders();
+      });
+    }
+
+    function refreshShipPanel() {
+      withScrollPreserve(() => {
+        renderShip();
+        renderOrders();
+        renderSummary();
+      });
     }
 
     function showLogin() {
@@ -1009,6 +1034,7 @@
                 <h3>${escapeHtml(r.name)}</h3>
                 <div class="ship-meta">${r.count} 部未发货 · 合计 ¥${money(r.total)} ${payBadge}</div>
               </div>
+              <button class="btn primary" type="button" data-ship-all="${escapeAttr(r.name)}" title="一次发完此人全部未发货作品">一键发货</button>
             </header>
             <div>${rows}</div>
           </article>`;
@@ -1082,6 +1108,29 @@
       }).join("");
     }
 
+    function _pushShipOrder(name, items) {
+      if (!items.length) return;
+      const total = items.reduce((s, g) => s + perPerson(g), 0);
+      const order = {
+        id: orderUid(),
+        name,
+        total: Number(money(total)),
+        shipped_at: Math.floor(Date.now() / 1000),
+        items: items.map((g) => ({
+          id: g.id,
+          name: g.name,
+          price: Number(g.price) || 0,
+          share: Number(money(perPerson(g))),
+          buyers: (g.buyers || []).slice(),
+          cover_url: g.cover_url || "",
+        })),
+      };
+      state.orders = [order].concat(state.orders || []);
+      const prev = shippedIdsFor(name);
+      items.forEach((g) => prev.add(String(g.id)));
+      state.shipped[name] = Array.from(prev);
+    }
+
     function shipOneWork(name, galleryId) {
       if (!isAdmin() || isAdminName(name)) return;
       const g = unshippedWorksFor(name).find((x) => String(x.id) === String(galleryId));
@@ -1090,27 +1139,23 @@
       if (!confirm(
         `确认向「${name}」发货这一部？\n\n${g.name}\n份额 ¥${money(share)}\n\n仅发这一部，其余仍留在待发货。`
       )) return;
+      _pushShipOrder(name, [g]);
+      refreshShipPanel();
+      scheduleSave();
+    }
 
-      const order = {
-        id: orderUid(),
-        name,
-        total: Number(money(share)),
-        shipped_at: Math.floor(Date.now() / 1000),
-        items: [{
-          id: g.id,
-          name: g.name,
-          price: Number(g.price) || 0,
-          share: Number(money(share)),
-          buyers: (g.buyers || []).slice(),
-        }],
-      };
-      state.orders = [order].concat(state.orders || []);
-      const prev = shippedIdsFor(name);
-      prev.add(String(g.id));
-      state.shipped[name] = Array.from(prev);
-      // 发货 ≠ 结清：金额仍由「人名汇总」手动验收
-
-      refreshWorksAndPick();
+    function shipAllForPerson(name) {
+      if (!isAdmin() || isAdminName(name)) return;
+      const items = unshippedWorksFor(name);
+      if (!items.length) return alert("没有可发货的作品");
+      const total = items.reduce((s, g) => s + perPerson(g), 0);
+      const names = items.map((g) => g.name).slice(0, 10).join("\n· ");
+      const more = items.length > 10 ? `\n…共 ${items.length} 部` : "";
+      if (!confirm(
+        `一键向「${name}」发货全部 ${items.length} 部？\n\n· ${names}${more}\n\n合计份额 ¥${money(total)}\n发货不改变金额结清状态。`
+      )) return;
+      _pushShipOrder(name, items);
+      refreshShipPanel();
       scheduleSave();
     }
 
@@ -1124,9 +1169,8 @@
       const cur = shippedIdsFor(order.name);
       state.shipped[order.name] = Array.from(cur).filter((id) => !ids.has(id));
       state.orders = state.orders.filter((o) => o.id !== orderId);
-      refreshWorksAndPick();
+      refreshShipPanel();
       scheduleSave();
-      setTab("ship");
     }
 
     function renderAll() {
@@ -1426,14 +1470,15 @@
         } catch (err) { alert(err.message); }
         return;
       }
-      if (t.dataset.toggleBought || (t.closest && t.closest("[data-toggle-bought]"))) {
+      if (t.dataset.toggleBought) {
         if (!isAdmin()) return;
-        const btn = t.dataset.toggleBought ? t : t.closest("[data-toggle-bought]");
-        const id = btn.dataset.toggleBought;
+        e.preventDefault();
+        e.stopPropagation();
+        const id = t.dataset.toggleBought;
         const g = state.galleries.find((x) => x.id === id);
         if (!g) return;
         g.bought = !isBought(g);
-        refreshWorksAndPick();
+        withScrollPreserve(() => renderGalleries());
         scheduleSave();
         return;
       }
@@ -1451,6 +1496,11 @@
         }
         refreshWorksAndPick();
         scheduleSave();
+        return;
+      }
+      if (t.dataset.shipAll) {
+        if (!isAdmin()) return;
+        shipAllForPerson(t.dataset.shipAll);
         return;
       }
       if (t.dataset.shipName && t.dataset.shipGid) {

@@ -250,6 +250,26 @@ def ensure_admin_in_all_galleries() -> None:
         save_bill(bill)
 
 
+def _clean_gallery(g) -> dict | None:
+    if not isinstance(g, dict):
+        return None
+    buyers = g.get("buyers") or []
+    if not isinstance(buyers, list):
+        buyers = []
+    row = {
+        "id": g.get("id"),
+        "name": g.get("name"),
+        "price": g.get("price"),
+        "buyers": [str(x) for x in buyers],
+        "bought": bool(g.get("bought")),
+    }
+    if g.get("cover_url"):
+        row["cover_url"] = str(g.get("cover_url"))
+    if g.get("cover_file"):
+        row["cover_file"] = str(g.get("cover_file"))
+    return row
+
+
 def _normalize_bill(bill: dict | None) -> dict:
     if not isinstance(bill, dict):
         bill = {}
@@ -269,9 +289,15 @@ def _normalize_bill(bill: dict | None) -> dict:
             clean_shipped[str(k)] = [str(x) for x in v]
         elif isinstance(v, dict) and isinstance(v.get("ids"), list):
             clean_shipped[str(k)] = [str(x) for x in v["ids"]]
+    raw_galleries = bill.get("galleries") if isinstance(bill.get("galleries"), list) else []
+    galleries = []
+    for g in raw_galleries:
+        cleaned = _clean_gallery(g)
+        if cleaned is not None:
+            galleries.append(cleaned)
     return {
         "people": [str(x) for x in (bill.get("people") or [])],
-        "galleries": bill.get("galleries") if isinstance(bill.get("galleries"), list) else [],
+        "galleries": galleries,
         "paid": {str(k): float(v or 0) for k, v in paid.items()},
         "shipped": clean_shipped,
         "orders": orders,
