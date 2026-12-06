@@ -90,6 +90,16 @@
     .login-submit { width:100%; margin-top:14px; padding:11px 14px; }
     .login-ok { display:none; margin-top:10px; color:var(--ok); font-size:13px; }
     .login-ok.show { display:block; }
+    .ship-list, .order-list { display:flex; flex-direction:column; gap:12px; }
+    .ship-card, .order-card {
+      border:1px solid var(--line); border-radius:14px; padding:14px 16px; background:#faf7f0;
+    }
+    .ship-card header, .order-card header {
+      display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center; margin-bottom:10px;
+    }
+    .ship-card h3, .order-card h3 { margin:0; font-size:16px; }
+    .ship-meta, .order-meta { font-size:13px; color:var(--muted); }
+    .ship-items, .order-items { margin:0; padding-left:18px; font-size:13px; line-height:1.55; color:var(--ink); }
   </style>
 </head>
 <body>
@@ -135,6 +145,8 @@
       <button class="tab active" data-tab="works">作品明细</button>
       <button class="tab" data-tab="pick">我的结算</button>
       <button class="tab" data-tab="summary">人名汇总</button>
+      <button class="tab admin-only" data-tab="ship">发货</button>
+      <button class="tab admin-only" data-tab="orders">订单</button>
       <button class="tab admin-only" data-tab="people">人员库</button>
       <button class="tab admin-only" data-tab="access">访问记录</button>
       <button class="tab" data-tab="pay">扫描赞助</button>
@@ -208,6 +220,18 @@
       </div>
     </section>
 
+    <section class="panel" id="panel-ship">
+      <div class="hint">按<strong>人员</strong>列出尚有未发货作品的参与者。点「发货」= <strong>彻底结清</strong>该批份额，并生成订单进入「订单」页；已发货作品不再出现在此。</div>
+      <div class="stats" id="shipStats"></div>
+      <div class="ship-list" id="shipList"></div>
+    </section>
+
+    <section class="panel" id="panel-orders">
+      <div class="hint">已发货结束的订单（按发货时间倒序）。可撤销最近误操作的发货。</div>
+      <div class="stats" id="orderStats"></div>
+      <div class="order-list" id="orderList"></div>
+    </section>
+
     <section class="panel" id="panel-people">
       <div class="hint">管理员维护人员库。</div>
       <div class="toolbar">
@@ -277,6 +301,8 @@
       people: [],
       galleries: [],
       paid: {},
+      shipped: {},
+      orders: [],
       selected: {},
       paycodes: [],
       payNoteHint: "支付备注请填：你的名字+赞助",
@@ -329,7 +355,47 @@
         people: state.people,
         galleries: state.galleries,
         paid: state.paid,
+        shipped: state.shipped,
+        orders: state.orders,
       };
+    }
+    function orderUid() {
+      return "o_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    }
+    function shippedIdsFor(name) {
+      const list = state.shipped[name] || [];
+      return new Set(list.map(String));
+    }
+    function unshippedWorksFor(name) {
+      const done = shippedIdsFor(name);
+      return sortGalleriesByDateDesc(
+        state.galleries.filter((g) => (g.buyers || []).includes(name) && !done.has(String(g.id)))
+      );
+    }
+    function buildShipQueue() {
+      const names = new Set();
+      state.galleries.forEach((g) => {
+        (g.buyers || []).forEach((n) => {
+          if (!isAdminName(n)) names.add(n);
+        });
+      });
+      return Array.from(names)
+        .map((name) => {
+          const items = unshippedWorksFor(name);
+          const total = items.reduce((s, g) => s + perPerson(g), 0);
+          const paidRaw = Number(state.paid[name]) || 0;
+          const allJoined = state.galleries.filter((g) => (g.buyers || []).includes(name));
+          const dueAll = allJoined.reduce((s, g) => s + perPerson(g), 0);
+          return {
+            name,
+            items,
+            total,
+            settled: isSettled(dueAll, paidRaw),
+            count: items.length,
+          };
+        })
+        .filter((r) => r.count > 0)
+        .sort((a, b) => a.name.localeCompare(b.name, "zh"));
     }
 
     async function api(path, opts = {}) {
@@ -357,6 +423,8 @@
       state.people = data.bill.people || [];
       state.galleries = data.bill.galleries || [];
       state.paid = data.bill.paid || {};
+      state.shipped = data.bill.shipped || {};
+      state.orders = data.bill.orders || [];
       state.paycodes = data.paycodes || [];
       state.payNoteHint = data.pay_note_hint || state.payNoteHint;
       renderAll();
@@ -376,6 +444,8 @@
       state.people = data.bill.people || [];
       state.galleries = data.bill.galleries || [];
       state.paid = data.bill.paid || {};
+      state.shipped = data.bill.shipped || {};
+      state.orders = data.bill.orders || [];
       state.selected = keepSelected;
       if (!quiet) renderAll();
     }
@@ -432,6 +502,8 @@
       renderGalleries();
       renderPick();
       renderSummary();
+      renderShip();
+      renderOrders();
     }
 
     function showLogin() {
@@ -453,12 +525,15 @@
       document.getElementById("suggestNote").textContent = (state.me || "你的名字") + "赞助";
     }
     function setTab(name) {
-      if ((name === "people" || name === "access") && !isAdmin()) name = "works";
+      const adminTabs = new Set(["people", "access", "ship", "orders"]);
+      if (adminTabs.has(name) && !isAdmin()) name = "works";
       document.querySelectorAll(".tabs > .tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "panel-" + name));
       if (name === "access" && isAdmin()) {
         refreshAccessLogs().catch((e) => alert(e.message));
       }
+      if (name === "ship" && isAdmin()) renderShip();
+      if (name === "orders" && isAdmin()) renderOrders();
     }
 
     function fmtTime(ts) {
@@ -777,12 +852,143 @@
       ).join("");
     }
 
+    function renderShip() {
+      const list = document.getElementById("shipList");
+      const stats = document.getElementById("shipStats");
+      if (!list || !stats) return;
+      if (!isAdmin()) {
+        list.innerHTML = "";
+        stats.innerHTML = "";
+        return;
+      }
+      const queue = buildShipQueue();
+      const totalShare = queue.reduce((s, r) => s + r.total, 0);
+      stats.innerHTML = `
+        <div class="stat"><div class="k">待发货人数</div><div class="v">${queue.length}</div></div>
+        <div class="stat"><div class="k">待发货作品人次</div><div class="v">${queue.reduce((s, r) => s + r.count, 0)}</div></div>
+        <div class="stat"><div class="k">待发货份额合计</div><div class="v">¥${money(totalShare)}</div></div>`;
+      if (!queue.length) {
+        list.innerHTML = `<div class="empty">没有待发货的人。参与者加入作品后会出现在这里。</div>`;
+        return;
+      }
+      list.innerHTML = queue.map((r) => {
+        const payBadge = r.settled
+          ? '<span class="badge ok">赞助已结清</span>'
+          : '<span class="badge warn">赞助未结清</span>';
+        const items = r.items.map((g) =>
+          `<li>${escapeHtml(g.name)} · 份额 ¥${money(perPerson(g))}（售价 ¥${money(g.price)} / ${ (g.buyers || []).length }人）</li>`
+        ).join("");
+        return `<article class="ship-card">
+          <header>
+            <div>
+              <h3>${escapeHtml(r.name)}</h3>
+              <div class="ship-meta">${r.count} 部未发货 · 本批份额 ¥${money(r.total)} ${payBadge}</div>
+            </div>
+            <button class="btn primary" type="button" data-ship-name="${escapeAttr(r.name)}">发货</button>
+          </header>
+          <ul class="ship-items">${items}</ul>
+        </article>`;
+      }).join("");
+    }
+
+    function renderOrders() {
+      const list = document.getElementById("orderList");
+      const stats = document.getElementById("orderStats");
+      if (!list || !stats) return;
+      if (!isAdmin()) {
+        list.innerHTML = "";
+        stats.innerHTML = "";
+        return;
+      }
+      const orders = (state.orders || []).slice().sort((a, b) => (b.shipped_at || 0) - (a.shipped_at || 0));
+      const totalAmt = orders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+      stats.innerHTML = `
+        <div class="stat"><div class="k">订单数</div><div class="v">${orders.length}</div></div>
+        <div class="stat"><div class="k">发货份额合计</div><div class="v">¥${money(totalAmt)}</div></div>`;
+      if (!orders.length) {
+        list.innerHTML = `<div class="empty">还没有发货订单。到「发货」页点发货后会出现在这里。</div>`;
+        return;
+      }
+      list.innerHTML = orders.map((o) => {
+        const items = (o.items || []).map((it) =>
+          `<li>${escapeHtml(it.name)} · 份额 ¥${money(it.share)}</li>`
+        ).join("") || "<li>（无明细）</li>";
+        const when = o.shipped_at ? fmtTime(o.shipped_at) : "—";
+        return `<article class="order-card">
+          <header>
+            <div>
+              <h3>${escapeHtml(o.name)} · ¥${money(o.total)}</h3>
+              <div class="order-meta">订单 ${escapeHtml(o.id || "")} · ${(o.items || []).length} 部 · ${when}</div>
+            </div>
+            <button class="btn ghost" type="button" data-unship-id="${escapeAttr(o.id)}" title="撤销发货，退回发货队列">撤销发货</button>
+          </header>
+          <ul class="order-items">${items}</ul>
+        </article>`;
+      }).join("");
+    }
+
+    function shipPerson(name) {
+      if (!isAdmin() || isAdminName(name)) return;
+      const items = unshippedWorksFor(name);
+      if (!items.length) return alert("没有可发货的作品");
+      const total = items.reduce((s, g) => s + perPerson(g), 0);
+      const names = items.map((g) => g.name).slice(0, 8).join("\n· ");
+      const more = items.length > 8 ? `\n…共 ${items.length} 部` : "";
+      if (!confirm(
+        `确认向「${name}」发货？\n\n· ${names}${more}\n\n本批份额 ¥${money(total)}\n发货后将彻底结清其当前全部应付，并写入订单页。`
+      )) return;
+
+      const order = {
+        id: orderUid(),
+        name,
+        total: Number(money(total)),
+        shipped_at: Math.floor(Date.now() / 1000),
+        items: items.map((g) => ({
+          id: g.id,
+          name: g.name,
+          price: Number(g.price) || 0,
+          share: Number(money(perPerson(g))),
+          buyers: (g.buyers || []).slice(),
+        })),
+      };
+      state.orders = [order].concat(state.orders || []);
+      const prev = shippedIdsFor(name);
+      items.forEach((g) => prev.add(String(g.id)));
+      state.shipped[name] = Array.from(prev);
+
+      // 彻底结清：按其当前全部加入作品的份额记已结清
+      const allJoined = state.galleries.filter((g) => (g.buyers || []).includes(name));
+      const dueAll = allJoined.reduce((s, g) => s + perPerson(g), 0);
+      state.paid[name] = Number(money(dueAll));
+
+      refreshWorksAndPick();
+      scheduleSave();
+      setTab("orders");
+    }
+
+    function unshipOrder(orderId) {
+      if (!isAdmin()) return;
+      const idx = (state.orders || []).findIndex((o) => o.id === orderId);
+      if (idx < 0) return;
+      const order = state.orders[idx];
+      if (!confirm(`撤销「${order.name}」的发货订单？\n作品将回到发货队列；结清状态请自行在汇总页核对。`)) return;
+      const ids = new Set((order.items || []).map((it) => String(it.id)));
+      const cur = shippedIdsFor(order.name);
+      state.shipped[order.name] = Array.from(cur).filter((id) => !ids.has(id));
+      state.orders = state.orders.filter((o) => o.id !== orderId);
+      refreshWorksAndPick();
+      scheduleSave();
+      setTab("ship");
+    }
+
     function renderAll() {
       applyRoleUI();
       renderPay();
       renderGalleries();
       renderPick();
       renderSummary();
+      renderShip();
+      renderOrders();
       renderPeople();
       renderAccess();
     }
@@ -855,11 +1061,14 @@
 
     document.getElementById("reloadBatchBtn").addEventListener("click", async () => {
       if (!isAdmin()) return;
-      if (!confirm("覆盖为本批默认图集？购入人与已付会清空。")) return;
+      if (!confirm("覆盖为本批默认图集？购入人与已付/待发货会清空（历史订单保留）。")) return;
       try {
         const data = await api("/api/bill/reset-batch", { method: "POST", body: "{}" });
+        state.people = data.bill.people || state.people;
         state.galleries = data.bill.galleries || [];
         state.paid = data.bill.paid || {};
+        state.shipped = data.bill.shipped || {};
+        state.orders = data.bill.orders || [];
         state.selected = {};
         renderAll();
       } catch (e) { alert(e.message); }
@@ -985,6 +1194,16 @@
         delete state.selected[t.dataset.del];
         refreshWorksAndPick();
         scheduleSave();
+        return;
+      }
+      if (t.dataset.shipName) {
+        if (!isAdmin()) return;
+        shipPerson(t.dataset.shipName);
+        return;
+      }
+      if (t.dataset.unshipId) {
+        if (!isAdmin()) return;
+        unshipOrder(t.dataset.unshipId);
         return;
       }
       if (t.dataset.settlePaid) {

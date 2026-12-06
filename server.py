@@ -191,6 +191,8 @@ def init_db() -> None:
                     "people": [ADMIN_USER],
                     "galleries": galleries,
                     "paid": {},
+                    "shipped": {},
+                    "orders": [],
                 }
                 conn.execute(
                     "INSERT INTO meta(key, value) VALUES ('bill', ?)",
@@ -227,6 +229,34 @@ def ensure_admin_in_all_galleries() -> None:
         save_bill(bill)
 
 
+def _normalize_bill(bill: dict | None) -> dict:
+    if not isinstance(bill, dict):
+        bill = {}
+    paid = bill.get("paid") or {}
+    shipped = bill.get("shipped") or {}
+    orders = bill.get("orders") or []
+    if not isinstance(paid, dict):
+        paid = {}
+    if not isinstance(shipped, dict):
+        shipped = {}
+    if not isinstance(orders, list):
+        orders = []
+    # shipped: name -> [gallery_id, ...]
+    clean_shipped = {}
+    for k, v in shipped.items():
+        if isinstance(v, list):
+            clean_shipped[str(k)] = [str(x) for x in v]
+        elif isinstance(v, dict) and isinstance(v.get("ids"), list):
+            clean_shipped[str(k)] = [str(x) for x in v["ids"]]
+    return {
+        "people": [str(x) for x in (bill.get("people") or [])],
+        "galleries": bill.get("galleries") if isinstance(bill.get("galleries"), list) else [],
+        "paid": {str(k): float(v or 0) for k, v in paid.items()},
+        "shipped": clean_shipped,
+        "orders": orders,
+    }
+
+
 def get_bill() -> dict:
     with _lock:
         conn = _connect()
@@ -234,23 +264,21 @@ def get_bill() -> dict:
             row = conn.execute(
                 "SELECT value FROM meta WHERE key = 'bill'"
             ).fetchone()
-            return json.loads(row["value"]) if row else {
-                "people": [],
-                "galleries": [],
-                "paid": {},
-            }
+            raw = json.loads(row["value"]) if row else {}
+            return _normalize_bill(raw)
         finally:
             conn.close()
 
 
 def save_bill(bill: dict) -> None:
+    cleaned = _normalize_bill(bill)
     with _lock:
         conn = _connect()
         try:
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('bill', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (json.dumps(bill, ensure_ascii=False),),
+                (json.dumps(cleaned, ensure_ascii=False),),
             )
             conn.commit()
         finally:
@@ -633,20 +661,13 @@ class Handler(BaseHTTPRequestHandler):
                 save_bill(merged)
                 self._json(200, {"ok": True, "bill": merged})
                 return
-            # 管理员全量保存
-            people = bill.get("people") or []
-            if not isinstance(people, list):
-                people = []
+            # 管理员全量保存（含发货订单）
             galleries = bill.get("galleries") or []
             paid = bill.get("paid") or {}
             if not isinstance(galleries, list) or not isinstance(paid, dict):
                 self._json(400, {"ok": False, "error": "账本字段错误"})
                 return
-            cleaned = {
-                "people": [str(x) for x in people],
-                "galleries": galleries,
-                "paid": {str(k): float(v or 0) for k, v in paid.items()},
-            }
+            cleaned = _normalize_bill(bill)
             save_bill(cleaned)
             self._json(200, {"ok": True, "bill": cleaned})
             return
@@ -671,8 +692,12 @@ class Handler(BaseHTTPRequestHandler):
                 for g in DEFAULT_GALLERIES
             ]
             bill["paid"] = {}
+            bill["shipped"] = {}
+            # 历史订单保留
+            if not isinstance(bill.get("orders"), list):
+                bill["orders"] = []
             save_bill(bill)
-            self._json(200, {"ok": True, "bill": bill})
+            self._json(200, {"ok": True, "bill": get_bill()})
             return
 
         if path == "/api/paycodes/upload":
@@ -782,16 +807,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _member_merge(current: dict, incoming: dict, me: str) -> dict:
-    """参与者只能把自己加入 buyers；结清只能由管理员操作（垫付后收回）。"""
+    """参与者只能把自己加入 buyers；结清/发货只能由管理员操作。"""
+    cur = _normalize_bill(current)
     out = {
-        "people": list(current.get("people") or []),
+        "people": list(cur.get("people") or []),
         "galleries": [],
-        "paid": dict(current.get("paid") or {}),
+        "paid": dict(cur.get("paid") or {}),
+        "shipped": dict(cur.get("shipped") or {}),
+        "orders": list(cur.get("orders") or []),
     }
     if me not in out["people"]:
         out["people"].append(me)
 
-    cur_map = {g.get("id"): g for g in (current.get("galleries") or []) if isinstance(g, dict)}
+    cur_map = {g.get("id"): g for g in (cur.get("galleries") or []) if isinstance(g, dict)}
     inc_map = {g.get("id"): g for g in (incoming.get("galleries") or []) if isinstance(g, dict)}
 
     for gid, cg in cur_map.items():
