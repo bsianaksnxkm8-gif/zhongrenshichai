@@ -169,7 +169,7 @@
         <label class="field grow admin-only"><span>批量加人</span><input id="batchBuyers" placeholder="张三, 李四" /></label>
         <button class="btn primary admin-only" type="button" id="batchAddBtn">追加到勾选</button>
         <button class="btn primary" type="button" id="addMeBtn">把我加入勾选</button>
-        <button class="btn ghost" type="button" id="selectAllBtn">全选</button>
+        <button class="btn ghost" type="button" id="selectAllBtn" title="只勾选尚未加入的作品">全选未加入</button>
         <button class="btn ghost" type="button" id="clearSelBtn">清空勾选</button>
       </div>
       <div class="calc-box" id="pickCalc"></div>
@@ -781,7 +781,13 @@
     });
 
     document.getElementById("selectAllBtn").addEventListener("click", () => {
-      state.galleries.forEach((g) => { state.selected[g.id] = true; });
+      // 已含当前登录名的作品自动隔离，不勾选
+      state.selected = {};
+      state.galleries.forEach((g) => {
+        const buyers = g.buyers || [];
+        if (state.me && buyers.includes(state.me)) return;
+        state.selected[g.id] = true;
+      });
       renderAll();
     });
     document.getElementById("clearSelBtn").addEventListener("click", () => {
