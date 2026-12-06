@@ -141,7 +141,7 @@
     </div>
 
     <section class="panel active" id="panel-works">
-      <div class="hint">在本页加入作品：点「加我 / 移除我」，或勾选后「把我加入勾选」。人均 = 售价 ÷ 购入人数。</div>
+      <div class="hint">在本页加入作品：点「加我」或勾选后「把我加入勾选」。加入后<strong>不能自行退出</strong>，如需退出请联系管理员移除。人均 = 售价 ÷ 购入人数。</div>
       <div class="toolbar admin-only">
         <label class="field grow"><span>图集名称</span><input id="gName" placeholder="图集名" /></label>
         <label class="field"><span>售价（元）</span><input id="gPrice" type="number" min="0" step="0.01" /></label>
@@ -623,22 +623,23 @@
         const inMe = buyers.includes(state.me);
         const chips = buyers.length
           ? buyers.map((b) => {
-              const canRm = admin || b === state.me;
-              return canRm
-                ? `<span class="chip">${escapeHtml(b)}<button type="button" title="移除" data-rm-buyer="${g.id}" data-name="${escapeAttr(b)}">×</button></span>`
+              // 仅管理员可移除购入人；普通用户加入后不能自己退出
+              return admin
+                ? `<span class="chip">${escapeHtml(b)}<button type="button" title="管理员移除" data-rm-buyer="${g.id}" data-name="${escapeAttr(b)}">×</button></span>`
                 : `<span class="chip">${escapeHtml(b)}</span>`;
             }).join("")
           : '<span class="badge muted">暂无</span>';
+        const joinBtn = inMe
+          ? `<button class="btn ghost" type="button" data-joined-tip="1" title="已加入，不能自行退出">已加入</button>`
+          : `<button class="btn primary" type="button" data-join-me="${g.id}">加我</button>`;
         return `<tr>
-          <td><input type="checkbox" data-sel="${g.id}" ${checked} /></td>
+          <td><input type="checkbox" data-sel="${g.id}" ${checked} ${inMe ? "disabled" : ""} /></td>
           <td>${admin ? `<input value="${escapeAttr(g.name)}" data-edit-name="${g.id}" style="width:100%;min-width:140px;" />` : escapeHtml(g.name)}</td>
           <td>${admin ? `<input class="paid-input" type="number" min="0" step="0.01" value="${escapeAttr(g.price)}" data-edit-price="${g.id}" />` : `<span class="money">¥${money(g.price)}</span>`}</td>
           <td>
             <div class="chip-row">${chips}</div>
             <div class="buyer-edit">
-              <button class="btn ${inMe ? "danger" : "primary"}" type="button" data-toggle-me="${g.id}">
-                ${inMe ? "移除我" : "加我"}
-              </button>
+              ${joinBtn}
               ${admin ? `<input placeholder="加其他人…" data-add-input="${g.id}" /><button class="btn" type="button" data-add-buyer="${g.id}">加他人</button>` : ""}
             </div>
           </td>
@@ -849,15 +850,20 @@
     });
 
     document.getElementById("addMeBtn").addEventListener("click", () => {
-      let n = 0;
-      state.galleries.forEach((g) => {
-        if (!state.selected[g.id]) return;
-        g.buyers = uniquePush(g.buyers || [], [state.me]);
-        n += 1;
+      const targets = state.galleries.filter((g) => {
+        if (!state.selected[g.id]) return false;
+        return !(g.buyers || []).includes(state.me);
       });
-      if (!n) return alert("请先勾选作品");
+      if (!targets.length) return alert("请先勾选尚未加入的作品");
+      const names = targets.map((g) => g.name).slice(0, 8).join("\n· ");
+      const more = targets.length > 8 ? `\n…等共 ${targets.length} 部` : "";
+      if (!confirm(
+        `确认加入以下 ${targets.length} 部作品？\n\n· ${names}${more}\n\n加入后不能自行退出，如需退出请联系管理员。`
+      )) return;
+      targets.forEach((g) => {
+        g.buyers = uniquePush(g.buyers || [], [state.me]);
+      });
       state.people = uniquePush(state.people, [state.me]);
-      // 加入后这些已勾选的可取消勾选（已含我）
       state.galleries.forEach((g) => {
         if ((g.buyers || []).includes(state.me)) delete state.selected[g.id];
       });
@@ -990,18 +996,25 @@
         scheduleSave();
         return;
       }
-      if (t.dataset.toggleMe) {
+      if (t.dataset.joinedTip) {
+        alert("你已加入该作品，不能自行退出。如需退出请联系管理员移除。");
+        return;
+      }
+      if (t.dataset.joinMe) {
         if (!state.me) return alert("未登录");
-        const g = state.galleries.find((x) => x.id === t.dataset.toggleMe);
+        const g = state.galleries.find((x) => x.id === t.dataset.joinMe);
         if (!g) return;
-        const buyers = g.buyers || [];
-        if (buyers.includes(state.me)) {
-          g.buyers = buyers.filter((n) => n !== state.me);
-        } else {
-          g.buyers = uniquePush(buyers, [state.me]);
-          state.people = uniquePush(state.people, [state.me]);
+        if ((g.buyers || []).includes(state.me)) {
+          alert("你已加入该作品，不能自行退出。如需退出请联系管理员移除。");
+          return;
         }
-        // 先本地刷新，保存丢后台，避免等接口卡住
+        const share = money(perPerson({ ...g, buyers: uniquePush(g.buyers || [], [state.me]) }));
+        if (!confirm(
+          `确认加入「${g.name}」？\n\n加入后按当前人数估算你的份额约 ¥${share}（人数变化后会重算）。\n加入后不能自行退出，如需退出请联系管理员。`
+        )) return;
+        g.buyers = uniquePush(g.buyers || [], [state.me]);
+        state.people = uniquePush(state.people, [state.me]);
+        delete state.selected[g.id];
         refreshWorksAndPick();
         scheduleSave();
         return;
@@ -1021,10 +1034,14 @@
         return;
       }
       if (t.dataset.rmBuyer) {
+        if (!isAdmin()) {
+          alert("只有管理员可以移除购入人。");
+          return;
+        }
         const name = t.dataset.name;
-        if (!isAdmin() && name !== state.me) return;
         const g = state.galleries.find((x) => x.id === t.dataset.rmBuyer);
         if (!g) return;
+        if (!confirm(`确认将「${name}」从「${g.name}」中移除？`)) return;
         g.buyers = (g.buyers || []).filter((n) => n !== name);
         refreshWorksAndPick();
         scheduleSave();

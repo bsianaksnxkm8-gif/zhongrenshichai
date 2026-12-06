@@ -782,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _member_merge(current: dict, incoming: dict, me: str) -> dict:
-    """参与者只能：改自己的已付；在现有图集 buyers 中加入/保持自己（不可删别人、不可改价）。"""
+    """参与者只能：改自己的已付；把自己加入 buyers（加入后不可自行退出，需管理员移除）。"""
     out = {
         "people": list(current.get("people") or []),
         "galleries": [],
@@ -807,11 +807,9 @@ def _member_merge(current: dict, incoming: dict, me: str) -> dict:
         ig = inc_map.get(gid)
         if ig:
             ibuyers = list(ig.get("buyers") or [])
+            # 只允许追加自己，不允许自行移除
             if me in ibuyers and me not in buyers:
                 buyers.append(me)
-            # 不允许参与者把自己以外的人删掉；若参与者请求移除自己则允许
-            if me not in ibuyers and me in buyers:
-                buyers = [b for b in buyers if b != me]
         out["galleries"].append(
             {
                 "id": cg.get("id"),
