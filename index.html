@@ -349,15 +349,61 @@
       renderAll();
     }
 
-    async function saveBill() {
+    let _saveTimer = null;
+    let _saveBusy = false;
+
+    async function saveBill(opts = {}) {
+      const quiet = !!opts.quiet;
       const data = await api("/api/bill/save", {
         method: "POST",
         body: JSON.stringify({ bill: billPayload() }),
       });
+      // 安静模式：保留本地勾选，不整页重绘（避免卡顿）
+      const keepSelected = Object.assign({}, state.selected);
       state.people = data.bill.people || [];
       state.galleries = data.bill.galleries || [];
       state.paid = data.bill.paid || {};
-      renderAll();
+      state.selected = keepSelected;
+      if (!quiet) renderAll();
+    }
+
+    function scheduleSave() {
+      if (_saveTimer) clearTimeout(_saveTimer);
+      _saveTimer = setTimeout(async () => {
+        if (_saveBusy) {
+          scheduleSave();
+          return;
+        }
+        _saveBusy = true;
+        try {
+          await saveBill({ quiet: true });
+        } catch (e) {
+          alert(e.message || String(e));
+        } finally {
+          _saveBusy = false;
+        }
+      }, 280);
+    }
+
+    function syncSelectionCheckboxes() {
+      document.querySelectorAll("input[data-sel]").forEach((inp) => {
+        inp.checked = !!state.selected[inp.dataset.sel];
+      });
+    }
+
+    function updatePickCalcOnly() {
+      const el = document.getElementById("pickCalc");
+      if (!el) return;
+      const selected = state.galleries.filter((g) => state.selected[g.id]);
+      const sum = selected.reduce((s, g) => s + (Number(g.price) || 0), 0);
+      el.innerHTML =
+        `当前：<strong>${escapeHtml(state.me)}</strong> · 勾选 ${selected.length} 部 · 合计 ¥${money(sum)}`;
+    }
+
+    function refreshWorksAndPick() {
+      renderGalleries();
+      renderPick();
+      renderSummary();
     }
 
     function showLogin() {
@@ -737,7 +783,8 @@
       document.getElementById("gName").value = "";
       document.getElementById("gPrice").value = "";
       document.getElementById("gBuyers").value = "";
-      try { await saveBill(); } catch (e) { alert(e.message); }
+      refreshWorksAndPick();
+      scheduleSave();
     });
 
     document.getElementById("reloadBatchBtn").addEventListener("click", async () => {
@@ -752,7 +799,7 @@
       } catch (e) { alert(e.message); }
     });
 
-    document.getElementById("addMeBtn").addEventListener("click", async () => {
+    document.getElementById("addMeBtn").addEventListener("click", () => {
       let n = 0;
       state.galleries.forEach((g) => {
         if (!state.selected[g.id]) return;
@@ -761,10 +808,15 @@
       });
       if (!n) return alert("请先勾选作品");
       state.people = uniquePush(state.people, [state.me]);
-      try { await saveBill(); } catch (e) { alert(e.message); }
+      // 加入后这些已勾选的可取消勾选（已含我）
+      state.galleries.forEach((g) => {
+        if ((g.buyers || []).includes(state.me)) delete state.selected[g.id];
+      });
+      refreshWorksAndPick();
+      scheduleSave();
     });
 
-    document.getElementById("batchAddBtn").addEventListener("click", async () => {
+    document.getElementById("batchAddBtn").addEventListener("click", () => {
       if (!isAdmin()) return;
       const names = parseNames(document.getElementById("batchBuyers").value);
       if (!names.length) return alert("请输入人名");
@@ -777,7 +829,8 @@
       if (!n) return alert("请先勾选");
       state.people = uniquePush(state.people, names);
       document.getElementById("batchBuyers").value = "";
-      try { await saveBill(); } catch (e) { alert(e.message); }
+      refreshWorksAndPick();
+      scheduleSave();
     });
 
     document.getElementById("selectAllBtn").addEventListener("click", () => {
@@ -788,17 +841,20 @@
         if (state.me && buyers.includes(state.me)) return;
         state.selected[g.id] = true;
       });
-      renderAll();
+      syncSelectionCheckboxes();
+      updatePickCalcOnly();
     });
     document.getElementById("clearSelBtn").addEventListener("click", () => {
       state.selected = {};
-      renderAll();
+      syncSelectionCheckboxes();
+      updatePickCalcOnly();
     });
     document.getElementById("resetPaidBtn").addEventListener("click", async () => {
       if (!isAdmin()) return;
       if (!confirm("清空所有已付？")) return;
       state.paid = {};
-      try { await saveBill(); } catch (e) { alert(e.message); }
+      renderSummary();
+      scheduleSave();
     });
     document.getElementById("addPersonBtn").addEventListener("click", async () => {
       if (!isAdmin()) return;
@@ -806,32 +862,39 @@
       if (!names.length) return;
       state.people = uniquePush(state.people, names);
       document.getElementById("newPerson").value = "";
-      try { await saveBill(); } catch (e) { alert(e.message); }
+      renderPeople();
+      scheduleSave();
     });
 
     document.body.addEventListener("change", async (e) => {
       const t = e.target;
       if (t.dataset.sel) {
         state.selected[t.dataset.sel] = t.checked;
-        renderPick();
-        renderGalleries();
+        // 只同步勾选状态，不整表重绘
+        syncSelectionCheckboxes();
+        updatePickCalcOnly();
         return;
       }
       if (t.dataset.editName && isAdmin()) {
         const g = state.galleries.find((x) => x.id === t.dataset.editName);
-        if (g) { g.name = t.value.trim() || g.name; try { await saveBill(); } catch (err) { alert(err.message); } }
+        if (g) { g.name = t.value.trim() || g.name; scheduleSave(); }
         return;
       }
       if (t.dataset.editPrice && isAdmin()) {
         const g = state.galleries.find((x) => x.id === t.dataset.editPrice);
-        if (g) { g.price = Number(t.value) || 0; try { await saveBill(); } catch (err) { alert(err.message); } }
+        if (g) {
+          g.price = Number(t.value) || 0;
+          refreshWorksAndPick();
+          scheduleSave();
+        }
         return;
       }
       if (t.dataset.paidName) {
         const name = t.dataset.paidName;
         if (!isAdmin() && name !== state.me) return;
         state.paid[name] = Number(t.value) || 0;
-        try { await saveBill(); } catch (err) { alert(err.message); }
+        renderSummary();
+        scheduleSave();
       }
     });
 
@@ -856,7 +919,8 @@
         if (!confirm("删除图集？")) return;
         state.galleries = state.galleries.filter((g) => g.id !== t.dataset.del);
         delete state.selected[t.dataset.del];
-        try { await saveBill(); } catch (err) { alert(err.message); }
+        refreshWorksAndPick();
+        scheduleSave();
         return;
       }
       if (t.dataset.settlePaid) {
@@ -864,7 +928,8 @@
         const name = t.dataset.settlePaid;
         const amount = Number(t.dataset.amount) || 0;
         state.paid[name] = amount;
-        try { await saveBill(); } catch (err) { alert(err.message); }
+        renderSummary();
+        scheduleSave();
         return;
       }
       if (t.dataset.clearPaid) {
@@ -872,7 +937,8 @@
         const name = t.dataset.clearPaid;
         if (!confirm(`清空「${name}」的已付记录？`)) return;
         state.paid[name] = 0;
-        try { await saveBill(); } catch (err) { alert(err.message); }
+        renderSummary();
+        scheduleSave();
         return;
       }
       if (t.dataset.toggleMe) {
@@ -886,7 +952,9 @@
           g.buyers = uniquePush(buyers, [state.me]);
           state.people = uniquePush(state.people, [state.me]);
         }
-        try { await saveBill(); } catch (err) { alert(err.message); }
+        // 先本地刷新，保存丢后台，避免等接口卡住
+        refreshWorksAndPick();
+        scheduleSave();
         return;
       }
       if (t.dataset.addBuyer && isAdmin()) {
@@ -898,7 +966,9 @@
         if (!g) return;
         g.buyers = uniquePush(g.buyers || [], names);
         state.people = uniquePush(state.people, names);
-        try { await saveBill(); } catch (err) { alert(err.message); }
+        if (input) input.value = "";
+        refreshWorksAndPick();
+        scheduleSave();
         return;
       }
       if (t.dataset.rmBuyer) {
@@ -907,12 +977,14 @@
         const g = state.galleries.find((x) => x.id === t.dataset.rmBuyer);
         if (!g) return;
         g.buyers = (g.buyers || []).filter((n) => n !== name);
-        try { await saveBill(); } catch (err) { alert(err.message); }
+        refreshWorksAndPick();
+        scheduleSave();
         return;
       }
       if (t.dataset.rmPerson && isAdmin()) {
         state.people = state.people.filter((p) => p !== t.dataset.rmPerson);
-        try { await saveBill(); } catch (err) { alert(err.message); }
+        renderPeople();
+        scheduleSave();
       }
     });
 
