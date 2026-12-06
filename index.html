@@ -171,7 +171,7 @@
     </section>
 
     <section class="panel" id="panel-pick">
-      <div class="hint">这里<strong>不再勾选</strong>。只展示你已在「作品明细」加入的作品，并按<strong>当前人均</strong>算出应付。若你已结算过、后来又有人加入导致份额变少，多出来的钱会显示为<strong>可抵扣</strong>，用来冲减之后新加入的作品。</div>
+      <div class="hint">这里<strong>不再勾选</strong>。只展示你已加入的作品与当前份额。管理员已垫付全款；你扫码赞助后由管理员记「已结清」。份额变少时多出来的金额可抵扣后续新作品。</div>
       <div class="stats" id="settleStats"></div>
       <div class="note-box" id="settleCreditBox" style="display:none;"></div>
       <div class="calc-box" id="pickCalc"></div>
@@ -188,18 +188,18 @@
     </section>
 
     <section class="panel" id="panel-summary">
-      <div class="hint">去重汇总。参与者只能改自己的已付。管理员可对已扫码赞助的人<strong>直接填入已付</strong>，或点「记已结清」一键按应付全额入账。</div>
+      <div class="hint">管理员已<strong>垫付全部作品款</strong>。他人扫码赞助后，管理员点「记已结清」即可从待收回中扣除。只有<strong>已结清 / 未结清</strong>两种状态，不记部分付款。</div>
       <div class="stats" id="summaryStats"></div>
       <div class="toolbar">
         <button class="btn" type="button" id="exportCsvBtn">导出 CSV</button>
-        <button class="btn danger admin-only" type="button" id="resetPaidBtn">清空已付</button>
+        <button class="btn danger admin-only" type="button" id="resetPaidBtn">清空结清记录</button>
         <button class="btn ghost" type="button" id="refreshBtn">刷新账本</button>
       </div>
       <div style="overflow-x:auto;">
         <table>
           <thead>
             <tr>
-              <th>购入人</th><th>图集数</th><th>应付</th><th>已付</th><th>还需</th><th>状态</th>
+              <th>购入人</th><th>图集数</th><th>应付（应收）</th><th>状态</th>
               <th class="admin-only">结账</th>
             </tr>
           </thead>
@@ -273,6 +273,7 @@
     const state = {
       me: "",
       role: "",
+      adminName: "pinn",
       people: [],
       galleries: [],
       paid: {},
@@ -295,6 +296,12 @@
       return Array.from(set);
     }
     function isAdmin() { return state.role === "admin"; }
+    function isAdminName(name) {
+      return String(name || "").toLowerCase() === String(state.adminName || "pinn").toLowerCase();
+    }
+    function isSettled(due, paid) {
+      return (Number(paid) || 0) + 0.009 >= (Number(due) || 0);
+    }
     function escapeHtml(s) {
       return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
     }
@@ -406,10 +413,14 @@
     function mySettleNumbers() {
       const mine = myJoinedWorks();
       const shareTotal = mine.reduce((s, g) => s + perPerson(g), 0);
-      const paid = Number(state.paid[state.me]) || 0;
-      const dueNow = Math.max(0, shareTotal - paid);
-      const credit = Math.max(0, paid - shareTotal);
-      return { mine, shareTotal, paid, dueNow, credit };
+      if (isAdminName(state.me)) {
+        return { mine, shareTotal, paid: shareTotal, dueNow: 0, credit: 0, settled: !!mine.length };
+      }
+      const paidRaw = Number(state.paid[state.me]) || 0;
+      const settled = isSettled(shareTotal, paidRaw);
+      const dueNow = Math.max(0, shareTotal - paidRaw);
+      const credit = Math.max(0, paidRaw - shareTotal);
+      return { mine, shareTotal, paid: paidRaw, dueNow, credit, settled: settled && !!mine.length };
     }
 
     function updatePickCalcOnly() {
@@ -656,30 +667,34 @@
       const stats = document.getElementById("settleStats");
       const creditBox = document.getElementById("settleCreditBox");
       const calc = document.getElementById("pickCalc");
-      const { mine, shareTotal, paid, dueNow, credit } = mySettleNumbers();
+      const { mine, shareTotal, dueNow, credit, settled } = mySettleNumbers();
 
       if (stats) {
+        const statusLabel = isAdminName(state.me) ? "垫付方" : (settled ? "已结清" : "未结清");
         stats.innerHTML = `
           <div class="stat"><div class="k">我参与</div><div class="v">${mine.length}</div></div>
-          <div class="stat"><div class="k">当前份额合计</div><div class="v">¥${money(shareTotal)}</div></div>
-          <div class="stat"><div class="k">已结算/已付</div><div class="v">¥${money(paid)}</div></div>
-          <div class="stat"><div class="k">现在还需付</div><div class="v">¥${money(dueNow)}</div></div>
-          <div class="stat"><div class="k">可抵扣余额</div><div class="v">¥${money(credit)}</div></div>`;
+          <div class="stat"><div class="k">当前份额</div><div class="v">¥${money(shareTotal)}</div></div>
+          <div class="stat"><div class="k">状态</div><div class="v">${statusLabel}</div></div>
+          <div class="stat"><div class="k">还需付</div><div class="v">¥${money(dueNow)}</div></div>
+          <div class="stat"><div class="k">可抵扣</div><div class="v">¥${money(credit)}</div></div>`;
       }
 
       if (creditBox) {
-        if (credit > 0.009) {
+        if (isAdminName(state.me)) {
+          creditBox.style.display = "";
+          creditBox.innerHTML = `你是垫付方：作品款已由你先行支付。他人结清后在「结算汇总」点「记已结清」即可从待收回中扣除。`;
+        } else if (credit > 0.009) {
           creditBox.style.display = "";
           creditBox.innerHTML = `
-            你已结算金额大于当前份额（可能后来又有人加入摊薄了人均）。<br />
-            多出来的 <code>¥${money(credit)}</code> 可作为<strong>抵扣</strong>：之后在「作品明细」再加入新作品时，会先冲这笔余额，不够再补差。`;
+            你已结清，且当前份额变少（后来又有人加入摊薄人均）。<br />
+            多出来的 <code>¥${money(credit)}</code> 可<strong>抵扣</strong>之后新加入的作品；不够再补差。`;
         } else if (dueNow > 0.009) {
           creditBox.style.display = "";
           creditBox.innerHTML = `
-            当前还需支付 <code>¥${money(dueNow)}</code>。请到「扫描赞助」付款，备注 <code>${escapeHtml(state.me)}赞助</code>，管理员入账后这里会更新。`;
+            当前未结清，还需 <code>¥${money(dueNow)}</code>。请到「扫描赞助」付款，备注 <code>${escapeHtml(state.me)}赞助</code>，管理员确认后记已结清。`;
         } else if (mine.length) {
           creditBox.style.display = "";
-          creditBox.innerHTML = `当前份额已结清，无需再付。若再加入新作品，会按新的人均重新计算。`;
+          creditBox.innerHTML = `已结清，无需再付。若再加入新作品，会按新的人均重新计算。`;
         } else {
           creditBox.style.display = "none";
           creditBox.innerHTML = "";
@@ -689,7 +704,7 @@
       if (calc) {
         calc.innerHTML = `结算人：<strong>${escapeHtml(state.me || "—")}</strong>
           · 份额按<strong>此刻购入人数</strong>重算
-          · 已付作抵扣后，还需 <strong>¥${money(dueNow)}</strong>`;
+          · ${settled ? "状态：<strong>已结清</strong>" : `未结清，还需 <strong>¥${money(dueNow)}</strong>`}`;
       }
 
       if (!mine.length) {
@@ -711,44 +726,43 @@
     function renderSummary() {
       const rows = buildSummary();
       const body = document.getElementById("summaryBody");
-      let totalDue = 0, totalPaid = 0, totalLeft = 0;
       const admin = isAdmin();
+      const prepaidTotal = state.galleries.reduce((s, g) => s + (Number(g.price) || 0), 0);
+      let recvDue = 0, recovered = 0, pending = 0;
       if (!rows.length) {
-        body.innerHTML = `<tr><td colspan="7" class="empty">暂无数据</td></tr>`;
+        body.innerHTML = `<tr><td colspan="5" class="empty">暂无数据</td></tr>`;
       } else {
         body.innerHTML = rows.map((r) => {
-          const paid = Number(state.paid[r.name]) || 0;
-          const left = Math.max(0, r.total - paid);
-          totalDue += r.total; totalPaid += paid; totalLeft += left;
-          const settled = left <= 0.009;
-          const status = settled ? '<span class="badge ok">已付清</span>'
-            : paid > 0 ? '<span class="badge warn">部分已付</span>'
-            : '<span class="badge muted">未付</span>';
-          // 管理员可对任何人填入已付（含已结账后再改）；参与者仅自己
-          const canEdit = admin || r.name === state.me;
-          const settleBtn = admin
+          const isPad = isAdminName(r.name);
+          const paidRaw = Number(state.paid[r.name]) || 0;
+          const settled = isPad || isSettled(r.total, paidRaw);
+          if (!isPad) {
+            recvDue += r.total;
+            if (settled) recovered += r.total;
+            else pending += r.total;
+          }
+          const status = isPad
+            ? '<span class="badge ok">垫付方</span>'
+            : (settled ? '<span class="badge ok">已结清</span>' : '<span class="badge muted">未结清</span>');
+          const settleBtn = admin && !isPad
             ? (settled
-              ? `<button class="btn ghost" type="button" data-clear-paid="${escapeAttr(r.name)}" title="清空此人已付">撤销</button>`
-              : `<button class="btn primary" type="button" data-settle-paid="${escapeAttr(r.name)}" data-amount="${money(r.total)}" title="按应付全额记已付">记已结清</button>`)
-            : "";
+              ? `<button class="btn ghost" type="button" data-clear-paid="${escapeAttr(r.name)}" title="撤销结清，重新计入待收回">撤销</button>`
+              : `<button class="btn primary" type="button" data-settle-paid="${escapeAttr(r.name)}" data-amount="${money(r.total)}" title="确认已收到赞助，从待收回扣除">记已结清</button>`)
+            : (isPad ? '<span class="badge muted">已垫付</span>' : "");
           return `<tr${r.name === state.me ? ' style="background:#f3faf7;"' : ""}>
             <td>${escapeHtml(r.name)}${r.name === state.me ? ' <span class="badge ok">我</span>' : ""}</td>
             <td>${r.count}</td>
             <td class="money">¥${money(r.total)}</td>
-            <td>${canEdit
-              ? `<input class="paid-input" type="number" min="0" step="0.01" value="${money(paid)}" data-paid-name="${escapeAttr(r.name)}" ${admin ? 'title="管理员可直接填入已赞助金额"' : ""} />`
-              : `<span class="money">¥${money(paid)}</span>`}</td>
-            <td class="money">¥${money(left)}</td>
             <td>${status}</td>
             <td class="actions">${settleBtn}</td>
           </tr>`;
         }).join("");
       }
       document.getElementById("summaryStats").innerHTML = `
-        <div class="stat"><div class="k">人数</div><div class="v">${rows.length}</div></div>
-        <div class="stat"><div class="k">应付</div><div class="v">¥${money(totalDue)}</div></div>
-        <div class="stat"><div class="k">已付</div><div class="v">¥${money(totalPaid)}</div></div>
-        <div class="stat"><div class="k">还需</div><div class="v">¥${money(totalLeft)}</div></div>`;
+        <div class="stat"><div class="k">作品垫付总额</div><div class="v">¥${money(prepaidTotal)}</div></div>
+        <div class="stat"><div class="k">他人应收</div><div class="v">¥${money(recvDue)}</div></div>
+        <div class="stat"><div class="k">已收回</div><div class="v">¥${money(recovered)}</div></div>
+        <div class="stat"><div class="k">待收回</div><div class="v">¥${money(pending)}</div></div>`;
       applyRoleUI();
     }
 
@@ -775,10 +789,12 @@
 
     function exportCsv() {
       const rows = buildSummary();
-      const lines = [["购入人","图集数","应付","已付","还需"].join(",")].concat(
+      const lines = [["购入人","图集数","应付","状态"].join(",")].concat(
         rows.map((r) => {
-          const paid = Number(state.paid[r.name]) || 0;
-          return [r.name, r.count, money(r.total), money(paid), money(Math.max(0, r.total - paid))].join(",");
+          const isPad = isAdminName(r.name);
+          const settled = isPad || isSettled(r.total, state.paid[r.name]);
+          const st = isPad ? "垫付方" : (settled ? "已结清" : "未结清");
+          return [r.name, r.count, money(r.total), st].join(",");
         })
       );
       const blob = new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
@@ -906,7 +922,7 @@
     });
     document.getElementById("resetPaidBtn").addEventListener("click", async () => {
       if (!isAdmin()) return;
-      if (!confirm("清空所有已付？")) return;
+      if (!confirm("清空所有结清记录？他人将全部回到「未结清」，待收回重新累计。")) return;
       state.paid = {};
       renderSummary();
       scheduleSave();
@@ -944,13 +960,6 @@
         }
         return;
       }
-      if (t.dataset.paidName) {
-        const name = t.dataset.paidName;
-        if (!isAdmin() && name !== state.me) return;
-        state.paid[name] = Number(t.value) || 0;
-        renderSummary();
-        scheduleSave();
-      }
     });
 
     document.body.addEventListener("click", async (e) => {
@@ -981,18 +990,21 @@
       if (t.dataset.settlePaid) {
         if (!isAdmin()) return;
         const name = t.dataset.settlePaid;
+        if (isAdminName(name)) return;
         const amount = Number(t.dataset.amount) || 0;
+        if (!confirm(`确认「${name}」已赞助结清 ¥${money(amount)}？\n将从待收回中扣除。`)) return;
         state.paid[name] = amount;
-        renderSummary();
+        refreshWorksAndPick();
         scheduleSave();
         return;
       }
       if (t.dataset.clearPaid) {
         if (!isAdmin()) return;
         const name = t.dataset.clearPaid;
-        if (!confirm(`清空「${name}」的已付记录？`)) return;
+        if (isAdminName(name)) return;
+        if (!confirm(`撤销「${name}」的结清？将重新计入待收回。`)) return;
         state.paid[name] = 0;
-        renderSummary();
+        refreshWorksAndPick();
         scheduleSave();
         return;
       }

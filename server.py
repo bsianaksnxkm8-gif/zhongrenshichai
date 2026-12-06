@@ -627,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": "数据格式错误"})
                 return
             if user["role"] != "admin":
-                # 参与者：只允许改自己的 paid，以及把自己加入 buyers
+                # 参与者：只允许把自己加入 buyers；结清由管理员记
                 current = get_bill()
                 merged = _member_merge(current, bill, user["name"])
                 save_bill(merged)
@@ -782,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _member_merge(current: dict, incoming: dict, me: str) -> dict:
-    """参与者只能：改自己的已付；把自己加入 buyers（加入后不可自行退出，需管理员移除）。"""
+    """参与者只能把自己加入 buyers；结清只能由管理员操作（垫付后收回）。"""
     out = {
         "people": list(current.get("people") or []),
         "galleries": [],
@@ -790,14 +790,6 @@ def _member_merge(current: dict, incoming: dict, me: str) -> dict:
     }
     if me not in out["people"]:
         out["people"].append(me)
-
-    # paid：只接受自己的金额
-    inc_paid = incoming.get("paid") or {}
-    if isinstance(inc_paid, dict) and me in inc_paid:
-        try:
-            out["paid"][me] = float(inc_paid[me] or 0)
-        except (TypeError, ValueError):
-            pass
 
     cur_map = {g.get("id"): g for g in (current.get("galleries") or []) if isinstance(g, dict)}
     inc_map = {g.get("id"): g for g in (incoming.get("galleries") or []) if isinstance(g, dict)}
@@ -807,7 +799,7 @@ def _member_merge(current: dict, incoming: dict, me: str) -> dict:
         ig = inc_map.get(gid)
         if ig:
             ibuyers = list(ig.get("buyers") or [])
-            # 只允许追加自己，不允许自行移除
+            # 只允许追加自己，不允许自行移除；paid 不可由参与者改写
             if me in ibuyers and me not in buyers:
                 buyers.append(me)
         out["galleries"].append(
