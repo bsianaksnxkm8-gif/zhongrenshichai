@@ -950,6 +950,12 @@ def main() -> None:
     else:
         print("[persist] 未配置 GITHUB_TOKEN，Redeploy 后本地库可能丢失")
     init_db()
+    # 双重每日备份：本机 data/backups/ + GitHub runtime/daily/
+    if persist_github is not None:
+        try:
+            persist_github.start_daily_backup_loop(DB_PATH, PAY_DIR, COVER_DIR)
+        except Exception as e:
+            print(f"[persist] 每日备份循环未启动: {e}")
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     ips = list_lan_ips() or ["127.0.0.1"]
     print("=" * 56)

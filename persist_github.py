@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把本地 SQLite + 付款码快照存到 GitHub 分支，Redeploy 后可恢复。"""
+"""把本地 SQLite + 付款码快照存到 GitHub 分支，Redeploy 后可恢复。
+
+双重备份：
+1. 实时：runtime/snapshot.zip（启动恢复用）
+2. 每日：本地 data/backups/YYYY-MM-DD.zip + GitHub runtime/daily/YYYY-MM-DD.zip
+   按日留档，不被后续空库覆盖冲掉历史。
+"""
 
 from __future__ import annotations
 
@@ -13,18 +19,24 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 GITHUB_TOKEN = (os.environ.get("GITHUB_TOKEN") or "").strip()
 GITHUB_REPO = (os.environ.get("GITHUB_REPO") or "bsianaksnxkm8-gif/zhongrenshichai").strip()
 GITHUB_BRANCH = (os.environ.get("GITHUB_DATA_BRANCH") or "persist-data").strip()
 SNAPSHOT_PATH = (os.environ.get("GITHUB_SNAPSHOT_PATH") or "runtime/snapshot.zip").strip()
+DAILY_PREFIX = (os.environ.get("GITHUB_DAILY_PREFIX") or "runtime/daily").strip().rstrip("/")
+LOCAL_BACKUP_KEEP_DAYS = int(os.environ.get("LOCAL_BACKUP_KEEP_DAYS") or "60")
 
 _timer: threading.Timer | None = None
+_daily_timer: threading.Timer | None = None
 _lock = threading.Lock()
 _last_error = ""
 _last_ok_at = 0.0
 _last_action = ""
+_last_daily_day = ""
+_last_daily_ok_at = 0.0
 
 
 def enabled() -> bool:
@@ -37,9 +49,12 @@ def status() -> dict:
         "repo": GITHUB_REPO,
         "branch": GITHUB_BRANCH,
         "path": SNAPSHOT_PATH,
+        "daily_prefix": DAILY_PREFIX,
         "last_error": _last_error,
         "last_ok_at": _last_ok_at,
         "last_action": _last_action,
+        "last_daily_day": _last_daily_day,
+        "last_daily_ok_at": _last_daily_ok_at,
     }
 
 
@@ -57,7 +72,7 @@ def _api(method: str, url_path: str, body: dict | None = None) -> tuple[int, dic
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=120) as resp:
             raw = resp.read()
             if not raw:
                 return resp.status, {}
@@ -96,10 +111,24 @@ def _ensure_branch() -> None:
     raise RuntimeError(f"无法创建分支 {GITHUB_BRANCH}")
 
 
+def _today() -> str:
+    return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d")
+
+
+def _local_backup_dir(db_path: Path) -> Path:
+    d = db_path.parent / "backups"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def build_snapshot(db_path: Path, pay_dir: Path, cover_dir: Path | None = None) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        meta = {"saved_at": time.time(), "version": 2}
+        meta = {
+            "saved_at": time.time(),
+            "version": 2,
+            "day": _today(),
+        }
         zf.writestr("meta.json", json.dumps(meta, ensure_ascii=False))
         if db_path.is_file():
             zf.write(db_path, "bill.db")
@@ -123,7 +152,6 @@ def extract_snapshot(blob: bytes, db_path: Path, pay_dir: Path, cover_dir: Path 
         names = set(zf.namelist())
         if "bill.db" in names:
             db_path.write_bytes(zf.read("bill.db"))
-        # 清掉旧付款码再恢复，避免残留
         for old in list(pay_dir.glob("*")):
             if old.is_file():
                 try:
@@ -148,37 +176,117 @@ def extract_snapshot(blob: bytes, db_path: Path, pay_dir: Path, cover_dir: Path 
                 target.write_bytes(zf.read(name))
 
 
+def _put_github_file(path: str, blob: bytes, message: str) -> None:
+    b64 = base64.b64encode(blob).decode("ascii")
+    code, info = _api(
+        "GET",
+        f"/repos/{GITHUB_REPO}/contents/{path}?ref={GITHUB_BRANCH}",
+    )
+    sha = None
+    if code == 200 and isinstance(info, dict):
+        sha = info.get("sha")
+    body = {
+        "message": message,
+        "content": b64,
+        "branch": GITHUB_BRANCH,
+    }
+    if sha:
+        body["sha"] = sha
+    code2, resp = _api(
+        "PUT",
+        f"/repos/{GITHUB_REPO}/contents/{path}",
+        body,
+    )
+    if code2 not in (200, 201):
+        raise RuntimeError(str(resp))
+
+
+def _prune_local_backups(backup_dir: Path) -> None:
+    if LOCAL_BACKUP_KEEP_DAYS <= 0:
+        return
+    cutoff = time.time() - LOCAL_BACKUP_KEEP_DAYS * 86400
+    for fp in backup_dir.glob("*.zip"):
+        try:
+            if fp.stat().st_mtime < cutoff and not fp.name.startswith("pre-restore-"):
+                fp.unlink()
+        except OSError:
+            pass
+
+
+def save_local_daily(db_path: Path, blob: bytes, day: str | None = None) -> Path:
+    """本机按日备份（双重之一）。"""
+    day = day or _today()
+    backup_dir = _local_backup_dir(db_path)
+    target = backup_dir / f"{day}.zip"
+    target.write_bytes(blob)
+    _prune_local_backups(backup_dir)
+    return target
+
+
+def push_daily_archive(blob: bytes, day: str | None = None) -> str:
+    """GitHub 按日归档（双重之二）。同日可覆盖更新，跨日保留。"""
+    global _last_daily_day, _last_daily_ok_at
+    day = day or _today()
+    path = f"{DAILY_PREFIX}/{day}.zip"
+    _put_github_file(path, blob, f"daily archive {day}")
+    _last_daily_day = day
+    _last_daily_ok_at = time.time()
+    print(f"[persist] 已写每日归档 {GITHUB_REPO}@{GITHUB_BRANCH}:{path}")
+    return path
+
+
+def ensure_daily_backup(
+    db_path: Path,
+    pay_dir: Path,
+    cover_dir: Path | None = None,
+    force: bool = False,
+) -> None:
+    """若今天尚未做每日双备份则补做。"""
+    global _last_error, _last_action, _last_daily_day
+    day = _today()
+    local_path = _local_backup_dir(db_path) / f"{day}.zip"
+    need_local = force or (not local_path.is_file())
+    need_remote = force or (_last_daily_day != day)
+    if not need_local and not need_remote:
+        return
+    blob = build_snapshot(db_path, pay_dir, cover_dir)
+    if need_local:
+        save_local_daily(db_path, blob, day)
+        print(f"[persist] 本机每日备份 {local_path}")
+    if need_remote and enabled():
+        try:
+            _ensure_branch()
+            push_daily_archive(blob, day)
+        except Exception as e:
+            _last_error = str(e)
+            _last_action = "daily_error"
+            print(f"[persist] 每日云端归档失败: {e}")
+
+
 def push_snapshot(db_path: Path, pay_dir: Path, cover_dir: Path | None = None) -> None:
     global _last_error, _last_ok_at, _last_action
     if not enabled():
+        # 无 token 时仍写本机日备
+        try:
+            blob = build_snapshot(db_path, pay_dir, cover_dir)
+            save_local_daily(db_path, blob)
+        except Exception as e:
+            print(f"[persist] 本机备份失败: {e}")
         return
     with _lock:
         try:
             _ensure_branch()
             blob = build_snapshot(db_path, pay_dir, cover_dir)
-            b64 = base64.b64encode(blob).decode("ascii")
-            # 取现有 sha（更新文件需要）
-            code, info = _api(
-                "GET",
-                f"/repos/{GITHUB_REPO}/contents/{SNAPSHOT_PATH}?ref={GITHUB_BRANCH}",
+            _put_github_file(
+                SNAPSHOT_PATH,
+                blob,
+                f"persist snapshot {time.strftime('%Y-%m-%d %H:%M:%S')}",
             )
-            sha = None
-            if code == 200 and isinstance(info, dict):
-                sha = info.get("sha")
-            body = {
-                "message": f"persist snapshot {time.strftime('%Y-%m-%d %H:%M:%S')}",
-                "content": b64,
-                "branch": GITHUB_BRANCH,
-            }
-            if sha:
-                body["sha"] = sha
-            code2, resp = _api(
-                "PUT",
-                f"/repos/{GITHUB_REPO}/contents/{SNAPSHOT_PATH}",
-                body,
-            )
-            if code2 not in (200, 201):
-                raise RuntimeError(str(resp))
+            # 本机日备始终写；云端日备每天至少一次
+            save_local_daily(db_path, blob)
+            day = _today()
+            if _last_daily_day != day:
+                push_daily_archive(blob, day)
             _last_error = ""
             _last_ok_at = time.time()
             _last_action = "push"
@@ -187,6 +295,19 @@ def push_snapshot(db_path: Path, pay_dir: Path, cover_dir: Path | None = None) -
             _last_error = str(e)
             _last_action = "push_error"
             print(f"[persist] 备份失败: {e}")
+
+
+def _download_raw(download_url: str) -> bytes:
+    req = urllib.request.Request(
+        download_url,
+        headers={
+            "Authorization": f"Bearer {GITHUB_TOKEN}",
+            "User-Agent": "zhongrenshichai-persist",
+            "Accept": "application/vnd.github.raw",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return resp.read()
 
 
 def restore_snapshot(db_path: Path, pay_dir: Path, cover_dir: Path | None = None) -> bool:
@@ -207,26 +328,22 @@ def restore_snapshot(db_path: Path, pay_dir: Path, cover_dir: Path | None = None
                 return False
             if code != 200 or not isinstance(info, dict):
                 raise RuntimeError(str(info))
-            content = info.get("content") or ""
-            encoding = info.get("encoding") or "base64"
-            if encoding != "base64":
-                raise RuntimeError(f"unexpected encoding {encoding}")
-            # GitHub 可能带换行
-            raw = base64.b64decode("".join(str(content).split()))
-            # 若返回的是 download_url 大文件走 git blob；contents API 对小文件直接给 content
-            if info.get("download_url") and len(raw) < 100 and not raw.startswith(b"PK"):
-                # 可能 truncated；改用 download_url
-                dl = info["download_url"]
-                req = urllib.request.Request(
-                    dl,
-                    headers={
-                        "Authorization": f"Bearer {GITHUB_TOKEN}",
-                        "User-Agent": "zhongrenshichai-persist",
-                        "Accept": "application/vnd.github.raw",
-                    },
-                )
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    raw = resp.read()
+            raw = b""
+            # 大文件优先 download_url，避免 contents 截断
+            dl = info.get("download_url")
+            size = int(info.get("size") or 0)
+            if dl and size > 500_000:
+                raw = _download_raw(str(dl))
+            else:
+                content = info.get("content") or ""
+                encoding = info.get("encoding") or "base64"
+                if encoding != "base64":
+                    raise RuntimeError(f"unexpected encoding {encoding}")
+                raw = base64.b64decode("".join(str(content).split()))
+                if dl and (len(raw) < 100 or not raw.startswith(b"PK")):
+                    raw = _download_raw(str(dl))
+            if not raw.startswith(b"PK"):
+                raise RuntimeError("snapshot 不是有效 zip")
             extract_snapshot(raw, db_path, pay_dir, cover_dir)
             _last_error = ""
             _last_ok_at = time.time()
@@ -248,8 +365,6 @@ def schedule_push(
 ) -> None:
     """防抖：频繁保存时合并成一次上传。"""
     global _timer
-    if not enabled():
-        return
 
     def _run():
         push_snapshot(db_path, pay_dir, cover_dir)
@@ -260,3 +375,32 @@ def schedule_push(
         _timer = threading.Timer(delay, _run)
         _timer.daemon = True
         _timer.start()
+
+
+def start_daily_backup_loop(
+    db_path: Path,
+    pay_dir: Path,
+    cover_dir: Path | None = None,
+    interval_sec: float = 3600.0,
+) -> None:
+    """每小时检查一次：跨日则自动做双重日备。"""
+    global _daily_timer
+
+    def _tick():
+        try:
+            ensure_daily_backup(db_path, pay_dir, cover_dir, force=False)
+        except Exception as e:
+            print(f"[persist] 每日备份检查失败: {e}")
+        finally:
+            start_daily_backup_loop(db_path, pay_dir, cover_dir, interval_sec)
+
+    # 启动时先尝试一次
+    try:
+        ensure_daily_backup(db_path, pay_dir, cover_dir, force=False)
+    except Exception as e:
+        print(f"[persist] 启动日备失败: {e}")
+
+    t = threading.Timer(interval_sec, _tick)
+    t.daemon = True
+    t.start()
+    _daily_timer = t
